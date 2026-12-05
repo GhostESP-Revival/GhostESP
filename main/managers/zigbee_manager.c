@@ -76,7 +76,12 @@ static void zigbee_capture_task(void *arg) {
     zb_frame_t item;
     while (s_capturing) {
         if (xQueueReceive(s_frame_q, &item, pdMS_TO_TICKS(100)) == pdTRUE) {
-            pcap_write_packet_to_buffer(item.data, item.len, PCAP_CAPTURE_IEEE802154);
+            /* Environmental Sweep reuses this capture task only for device
+             * discovery; it never opens a PCAP. Late frames must not touch
+             * idle capture state after a previous capture has closed. */
+            if (pcap_is_capturing()) {
+                pcap_write_packet_to_buffer(item.data, item.len, PCAP_CAPTURE_IEEE802154);
+            }
             parse_src_addr(item.data, item.len, item.rssi, item.channel);
         }
     }

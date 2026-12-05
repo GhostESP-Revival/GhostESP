@@ -1738,8 +1738,13 @@ static void lockscreen_input_handler(InputEvent *event) {
         }
     }
 
-    // Pill navigation (PIN mode) - UP on top row focuses pill (if present)
-    if (s_fav_pill && lv_obj_is_valid(s_fav_pill)) {
+    // Pill navigation (PIN mode) - UP on top row focuses pill (if present).
+    // Encoders use linear navigation below: their clockwise/counter-clockwise
+    // direction is also normalized as down/up for joystick-style grids. Do not
+    // interpret those rotation events as the directional-pad Favorites shortcut,
+    // or rotating away from the bottom row toward 0/OK opens the overlay instead.
+    const bool directional_input = event->type != INPUT_TYPE_ENCODER;
+    if (directional_input && s_fav_pill && lv_obj_is_valid(s_fav_pill)) {
         if (s_fav_pill_focused) {
             if (down) { lockscreen_update_fav_pill_focus(false); return; }
             if (select) { lockscreen_show_favorites(); return; }
@@ -1755,7 +1760,7 @@ static void lockscreen_input_handler(InputEvent *event) {
     }
     // Bottom row + DOWN opens Favorites - works even without pill
     // (Cardputer landscape shows only the bottom hint).
-    if (!s_fav_pill_focused && down && s_focus_idx >= NUMPAD_BTNS - NUMPAD_COLS) {
+    if (directional_input && !s_fav_pill_focused && down && s_focus_idx >= NUMPAD_BTNS - NUMPAD_COLS) {
         lockscreen_show_favorites();
         return;
     }

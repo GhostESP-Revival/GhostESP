@@ -1316,6 +1316,15 @@ bool gps_manager_has_recent_update(void) {
     return (now - last_tick) <= pdMS_TO_TICKS(GPS_STALE_UPDATE_TIMEOUT_MS);
 }
 
+bool gps_manager_has_recent_local_update(void) {
+    if (gps_last_update_tick == 0) {
+        return false;
+    }
+
+    TickType_t now = xTaskGetTickCount();
+    return (now - gps_last_update_tick) <= pdMS_TO_TICKS(GPS_STALE_UPDATE_TIMEOUT_MS);
+}
+
 bool gps_manager_has_seen_update(void) {
     return gps_peer_mode_active() ? gps_peer_has_seen_update : gps_has_seen_update;
 }

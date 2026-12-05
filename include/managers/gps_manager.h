@@ -44,6 +44,7 @@ esp_err_t gps_manager_log_wardriving_data_with_snapshot(wardriving_data_t *data,
 bool gps_is_timeout_detected(void);
 void gps_manager_note_update(void);
 bool gps_manager_has_recent_update(void);
+bool gps_manager_has_recent_local_update(void);
 bool gps_manager_has_seen_update(void);
 void gps_manager_set_peer_gps_preferred(bool enabled);
 bool gps_manager_is_peer_gps_preferred(void);

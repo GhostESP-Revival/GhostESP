@@ -233,7 +233,11 @@ void handle_startwd(int argc, char **argv) {
                 return;
             }
             if (wardriving_is_helper_mode()) {
-                glog("Wardriving helper is already running.\n");
+                /* The primary may have lost us across a GhostLink drop or a
+                 * status timeout. Re-send the ready status so it can rebuild
+                 * the helper session instead of forcing a device reboot. */
+                (void)wardriving_resend_helper_status();
+                glog("Wardriving helper is already running; status re-sent.\n");
                 return;
             }
             if (active_set && !wardriving_set_active_scan(active)) return;

@@ -133,10 +133,14 @@ void handle_gps_info(int argc, char **argv) {
             if (!peer_connected) {
                 gps_manager_clear_peer_fix();
             }
-            if (!peer_connected) {
+            /* Peer preference selects which fix is displayed; it must not
+             * shut down the local receiver. GhostLink peers exchange their
+             * own local fixes, so initializing only one side creates a circular
+             * wait in which every board is "awaiting peer GPS" and nobody has
+             * anything to stream. Boards without GPS hardware simply no-op in
+             * gps_manager_init(). */
+            if (!g_gpsManager.isinitilized) {
                 gps_manager_init(&g_gpsManager);
-            } else if (g_gpsManager.isinitilized) {
-                gps_manager_deinit(&g_gpsManager);
             }
 
             // Wait a moment for GPS initialization

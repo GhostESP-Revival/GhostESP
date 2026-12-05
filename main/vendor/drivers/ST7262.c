@@ -220,8 +220,8 @@ static const int lcd_data_gpio_nums[] = {
 #define LCD_DE_GPIO_NUM GPIO_NUM_5
 #define LCD_PCLK_GPIO_NUM GPIO_NUM_7
 #define LCD_DISP_GPIO_NUM -1 // Not used
-#define LCD_BACKLIGHT_GPIO -1 // Not used
-#define LCD_RESET_GPIO GPIO_NUM_4 // Corrected to GPIO4
+#define LCD_BACKLIGHT_GPIO -1 // CH422G EXIO2
+#define LCD_RESET_GPIO -1       // CH422G EXIO3; GPIO4 is touch interrupt
 
 #endif
 
@@ -737,6 +737,12 @@ esp_err_t lcd_st7262_lvgl_init(void) {
   disp_drv.draw_buf = &draw_buf;
   disp_drv.user_data = (void *)rgb_panel_handle;
   disp_drv.full_refresh = false;
+#if defined(CONFIG_Waveshare_LCD)
+  /* This panel's native RGB scan order is physically inverted on the retail
+   * ESP32-S3-Touch-LCD-7. Rotate in software; the full-screen draw buffers
+   * above satisfy LVGL's rotation memory requirement. */
+  disp_drv.sw_rotate = 1;
+#endif
 #if defined(CONFIG_CROWPANEL_ADVANCE_RGB_LCD)
   disp_drv.direct_mode = true;
   disp_drv.render_start_cb = crowpanel_render_start;
@@ -751,7 +757,12 @@ esp_err_t lcd_st7262_lvgl_init(void) {
   ESP_RETURN_ON_FALSE(crowpanel_display, ESP_ERR_NO_MEM, TAG,
                      "Failed to register LVGL display");
 #else
-  lv_disp_drv_register(&disp_drv);
+  lv_disp_t *registered_disp = lv_disp_drv_register(&disp_drv);
+#if defined(CONFIG_Waveshare_LCD)
+  if (registered_disp) {
+    lv_disp_set_rotation(registered_disp, LV_DISP_ROT_180);
+  }
+#endif
 #endif
 
   ESP_LOGI(TAG, "LVGL initialized successfully");

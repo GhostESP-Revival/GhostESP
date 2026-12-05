@@ -2110,15 +2110,24 @@ static void waveshare_ch422g_init(void)
   direction &= ~(1 << 2);
   output_value |= (1 << 2);
 
+  // EXIO3 = LCD reset (set as output, HIGH to release the panel from reset)
+  direction &= ~(1 << 3);
+  output_value |= (1 << 3);
+
   // EXIO4 = SD Card CS (set as output, HIGH to disable SD card)
   direction &= ~(1 << 4);
   output_value |= (1 << 4);
+
+  // EXIO6 = LCD logic power enable on current Waveshare revisions. Older
+  // revisions leave it unconnected; driving it high is harmless there.
+  direction &= ~(1 << 6);
+  output_value |= (1 << 6);
 
   ch422g_write_direction_reg(ch422g_dev, direction);
   ch422g_write_output_reg(ch422g_dev, output_value);
 
   cleanup_resources(ch422g_dev, I2C_NUM_0);
-  ESP_LOGI(TAG, "CH422G initialized: EXIO1=1 (touch rst), EXIO2=1 (backlight), EXIO4=1 (SD CS)");
+  ESP_LOGI(TAG, "CH422G initialized: EXIO1=1 (touch rst), EXIO2=1 (backlight), EXIO3=1 (lcd rst), EXIO4=1 (SD CS), EXIO6=1 (lcd power)");
 }
 #endif
 
@@ -5550,6 +5559,14 @@ void hardware_input_task(void *pvParameters) {
     touch_driver_read_axs15231b(&touch_driver, &touch_data);
 #else
     touch_driver_read(&touch_driver, &touch_data);
+#endif
+
+#if defined(CONFIG_Waveshare_LCD)
+    /* The Waveshare panel is software-rotated 180 degrees in ST7262.c. This
+     * board uses the manual touch queue rather than an LVGL indev, so LVGL
+     * cannot apply that rotation to the coordinates for us. */
+    touch_data.point.x = (lv_coord_t)((800 - 1) - touch_data.point.x);
+    touch_data.point.y = (lv_coord_t)((480 - 1) - touch_data.point.y);
 #endif
 
     /* Publish the raw panel state before any of the routing below. A canvas

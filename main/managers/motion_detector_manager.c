@@ -5,7 +5,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_heap_caps.h"
-#include "esp_netif_sntp.h"
+#include "managers/wifi_manager.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
@@ -222,39 +222,31 @@ static void free_webhook_job(WebhookJob *job)
 
 static void ensure_sntp_synced(void)
 {
-    if (sntp_synced) {
-        struct timeval tv;
-        gettimeofday(&tv, NULL);
-        if (tv.tv_sec > 1700000000) return;
-        sntp_synced = false;
-    }
-
-    esp_netif_sntp_deinit();
-
-    esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
-    esp_err_t ret = esp_netif_sntp_init(&config);
-    if (ret != ESP_OK) {
-        glog("[MOTION] SNTP init failed: %s\n", esp_err_to_name(ret));
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    if (sntp_synced && tv.tv_sec > 1700000000) {
         return;
     }
 
-    ret = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(10000));
-    if (ret == ESP_OK) {
-        time_t now;
-        struct tm utc_timeinfo;
-        char time_buf[32];
-
-        time(&now);
-        gmtime_r(&now, &utc_timeinfo);
-        strftime(time_buf, sizeof(time_buf), "%Y-%m-%d %H:%M:%S UTC", &utc_timeinfo);
-
-        sntp_synced = true;
-        glog("[MOTION] SNTP synced: %s\n", time_buf);
-    } else {
-        glog("[MOTION] SNTP sync failed: %s\n", esp_err_to_name(ret));
+    /* WiFi Manager owns the process-wide lwIP SNTP client after STA gets an
+     * IP. Reinitializing that client through esp_netif_sntp here asserts in
+     * sntp_setoperatingmode(); wait on the shared instance instead. */
+    if (!wifi_manager_wait_for_valid_time(10000)) {
+        sntp_synced = false;
+        glog("[MOTION] SNTP sync timed out; attempting webhook with current clock\n");
+        return;
     }
 
-    esp_netif_sntp_deinit();
+    time_t now;
+    struct tm utc_timeinfo;
+    char time_buf[32];
+
+    time(&now);
+    gmtime_r(&now, &utc_timeinfo);
+    strftime(time_buf, sizeof(time_buf), "%Y-%m-%d %H:%M:%S UTC", &utc_timeinfo);
+
+    sntp_synced = true;
+    glog("[MOTION] SNTP synced: %s\n", time_buf);
 }
 
 static void webhook_task(void *arg)

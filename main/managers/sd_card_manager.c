@@ -1155,7 +1155,13 @@ esp_err_t sd_card_init(void) {
       .allocation_unit_size = 4 * 1024};
 
   sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
+#ifdef CONFIG_Waveshare_LCD
+  /* SDCS is CH422G EXIO4 and is asserted by the expander setup above. GPIO4
+   * is the touch interrupt on this board, not a chip-select output. */
+  slot_config.gpio_cs = GPIO_NUM_NC;
+#else
   slot_config.gpio_cs = sd_card_manager.spi_cs_pin;
+#endif
 #if defined(CONFIG_IDF_TARGET_ESP32)
   slot_config.host_id = sd_host_id;
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
@@ -1302,7 +1308,13 @@ esp_err_t sd_card_mount_for_flush(bool *display_was_suspended) {
       .allocation_unit_size = 4 * 1024};
 
   sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
+#ifdef CONFIG_Waveshare_LCD
+  /* SDCS is CH422G EXIO4 and is asserted by the expander setup above. GPIO4
+   * is the touch interrupt on this board, not a chip-select output. */
+  slot_config.gpio_cs = GPIO_NUM_NC;
+#else
   slot_config.gpio_cs = sd_card_manager.spi_cs_pin;
+#endif
   slot_config.host_id = sd_spi_host_id();
 
   esp_err_t ret = sd_card_mount_spi_with_retry(&host, &slot_config, &mount_config);

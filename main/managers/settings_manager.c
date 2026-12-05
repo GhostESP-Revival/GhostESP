@@ -582,7 +582,7 @@ void settings_load(FSettings *settings) {
     strcpy(settings->sta_password, ""); // Ensure it's empty if not found
   }
 
-  // Load WiFi auto-reconnect setting
+  // Load WiFi auto-connect/reconnect setting
   uint8_t wifi_auto_reconnect_val = 1;
   err = nvs_get_u8(nvsHandle, NVS_WIFI_AUTO_RECONNECT_KEY, &wifi_auto_reconnect_val);
   if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {

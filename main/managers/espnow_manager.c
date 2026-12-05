@@ -266,13 +266,13 @@ bool espnow_manager_start(uint8_t channel) {
     if (esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE) != ESP_OK) {
         set_error("Unable to select the nearby-chat channel");
         wifi_manager_set_reconnect_hold(false);
-        if (reconnect_sta_on_stop) wifi_manager_configure_sta_from_settings();
+        if (reconnect_sta_on_stop) wifi_manager_configure_sta_from_settings_auto();
         return false;
     }
     if (!ghostchi_identity_get_name(s_name, sizeof(s_name))) {
         set_error("Unable to read the WiFi MAC address");
         wifi_manager_set_reconnect_hold(false);
-        if (reconnect_sta_on_stop) wifi_manager_configure_sta_from_settings();
+        if (reconnect_sta_on_stop) wifi_manager_configure_sta_from_settings_auto();
         return false;
     }
     ESP_LOGI(TAG, "Starting ESP-NOW channel=%u identity='%s' reconnect_sta=%d",
@@ -281,7 +281,7 @@ bool espnow_manager_start(uint8_t channel) {
     if (!allocate_buffers()) {
         set_error("Out of memory for nearby chat");
         wifi_manager_set_reconnect_hold(false);
-        if (reconnect_sta_on_stop) wifi_manager_configure_sta_from_settings();
+        if (reconnect_sta_on_stop) wifi_manager_configure_sta_from_settings_auto();
         return false;
     }
     esp_err_t err = esp_now_init();
@@ -289,7 +289,7 @@ bool espnow_manager_start(uint8_t channel) {
         set_error(esp_err_to_name(err));
         free_buffers();
         wifi_manager_set_reconnect_hold(false);
-        if (reconnect_sta_on_stop) wifi_manager_configure_sta_from_settings();
+        if (reconnect_sta_on_stop) wifi_manager_configure_sta_from_settings_auto();
         return false;
     }
     err = esp_now_register_recv_cb(espnow_recv_cb);
@@ -298,7 +298,7 @@ bool espnow_manager_start(uint8_t channel) {
         set_error(esp_err_to_name(err));
         free_buffers();
         wifi_manager_set_reconnect_hold(false);
-        if (reconnect_sta_on_stop) wifi_manager_configure_sta_from_settings();
+        if (reconnect_sta_on_stop) wifi_manager_configure_sta_from_settings_auto();
         return false;
     }
     portENTER_CRITICAL(&s_lock);
@@ -341,7 +341,7 @@ void espnow_manager_stop(void) {
     free_buffers();
     portEXIT_CRITICAL(&s_lock);
     wifi_manager_set_reconnect_hold(false);
-    if (reconnect_sta) wifi_manager_configure_sta_from_settings();
+    if (reconnect_sta) wifi_manager_configure_sta_from_settings_auto();
 }
 
 bool espnow_manager_is_active(void) {

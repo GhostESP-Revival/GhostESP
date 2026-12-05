@@ -719,6 +719,10 @@ static void wifi_reconnect_reset(void) {
 }
 
 static void wifi_reconnect_timer_cb(void *arg) {
+    if (!settings_get_wifi_auto_reconnect(&G_Settings)) {
+        wifi_reconnect_count = 0;
+        return;
+    }
     if (wifi_reconnect_hold || !wifi_driver_started) {
         ESP_LOGI(TAG, "Skipping auto-reconnect while Wi-Fi is reserved or stopped");
         wifi_reconnect_count = 0;
@@ -2732,7 +2736,7 @@ bool wifi_manager_wait_for_valid_time(uint32_t timeout_ms) {
     return false;
 }
 
-void wifi_manager_configure_sta_from_settings(void) {
+static void wifi_manager_configure_sta_from_settings_ex(bool connect) {
     wifi_reconnect_reset();
 
     // wifi_manager_init() can leave the local UI running when the radio
@@ -2770,10 +2774,15 @@ void wifi_manager_configure_sta_from_settings(void) {
         esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &sta_config);
         if (err == ESP_OK) {
             printf("STA configured with saved credentials: %s\n", saved_ssid);
-            
-            printf("Attempting boot-time connection to: %s\n", saved_ssid);
+
+            if (!connect) {
+                printf("Auto-connect disabled; leaving STA disconnected\n");
+                return;
+            }
+
+            printf("Connecting to saved network: %s\n", saved_ssid);
             TERMINAL_VIEW_ADD_TEXT("Connecting to saved network: %s\n", saved_ssid);
-            
+
             esp_err_t connect_err = esp_wifi_connect();
             if (connect_err == ESP_ERR_WIFI_NOT_STARTED) {
                 esp_err_t start_err = esp_wifi_start();
@@ -2792,6 +2801,14 @@ void wifi_manager_configure_sta_from_settings(void) {
     } else {
         printf("No saved WiFi credentials found\n");
     }
+}
+
+void wifi_manager_configure_sta_from_settings(void) {
+    wifi_manager_configure_sta_from_settings_ex(true);
+}
+
+void wifi_manager_configure_sta_from_settings_auto(void) {
+    wifi_manager_configure_sta_from_settings_ex(settings_get_wifi_auto_reconnect(&G_Settings));
 }
 
 // Start WiFi scan - delegated to ap_scan module

@@ -1870,7 +1870,7 @@ bool lora_phoneapi_handle_admin(const toradio_t *t, uint32_t me, uint32_t dst) {
                 bool use_preset = true, has_use_preset = false;
                 bool has_preset = false, has_sf = false, has_bw = false, has_cr = false;
                 bool has_fo = false, has_of = false, has_chn = false, has_te = false, has_hop = false, has_pwr = false, has_region = false;
-                int preset = 0, sf = 0, bw = 0, cr = 0, hop = 3, pwr = 17, region = 1;
+                int preset = LORA_PRESET_LONG_FAST, sf = 0, bw = 0, cr = 0, hop = 3, pwr = 17, region = 1;
                 float fo = 0, of = 0;
                 uint32_t chn = 0;
                 bool te = true;
@@ -1900,10 +1900,12 @@ bool lora_phoneapi_handle_admin(const toradio_t *t, uint32_t me, uint32_t dst) {
                     bool cte;
                     lora_manager_get_modem_cfg(&cup, &cpr, &csf, &cbw, &ccr, &cfo, &cof, &ccn, &cte);
                     if (!has_use_preset) use_preset = cup;
-                    if (!has_preset) preset = cpr;
+                    // In preset mode, protobuf clients omit LONG_FAST (enum value 0).
+                    if (!has_preset && !(has_use_preset && use_preset)) preset = cpr;
                     if (!has_sf) sf = csf;
                     if (!has_bw) bw = cbw;
-                    if (!has_cr) cr = ccr;
+                    // A newly selected preset supplies its own default coding rate.
+                    if (!has_cr && (!use_preset || (cup && preset == cpr))) cr = ccr;
                     if (!has_fo) fo = cfo;
                     if (!has_of) of = cof;
                     if (!has_chn) chn = ccn;

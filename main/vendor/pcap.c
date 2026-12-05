@@ -388,15 +388,17 @@ typedef struct {
 } __attribute__((packed)) hci_packet_t;
 
 esp_err_t pcap_init(void) {
-  if (pcap_mutex != NULL) {
-    // Already initialized
-    return ESP_OK;
-  }
-
-  pcap_mutex = xSemaphoreCreateMutex();
+  /* Keep the mutex for the lifetime of the firmware once it exists. Capture
+   * producers can already be inside pcap_write_packet_to_buffer_meta() when
+   * the owner closes the capture; deleting the mutex in that window turns a
+   * benign late frame into a FreeRTOS assertion. The large buffer is still
+   * released when idle below. */
   if (pcap_mutex == NULL) {
-    ESP_LOGE(PCAP_TAG, "Failed to create PCAP mutex");
-    return ESP_FAIL;
+    pcap_mutex = xSemaphoreCreateMutex();
+    if (pcap_mutex == NULL) {
+      ESP_LOGE(PCAP_TAG, "Failed to create PCAP mutex");
+      return ESP_FAIL;
+    }
   }
 
   // Allocate PCAP buffer in PSRAM if available, otherwise use internal RAM
@@ -407,8 +409,6 @@ esp_err_t pcap_init(void) {
     }
     if (pcap_buffer == NULL) {
       ESP_LOGE(PCAP_TAG, "Failed to allocate PCAP buffer");
-      vSemaphoreDelete(pcap_mutex);
-      pcap_mutex = NULL;
       return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(PCAP_TAG, "PCAP buffer allocated (%d bytes)", PCAP_BUFFER_SIZE);
@@ -799,9 +799,22 @@ esp_err_t pcap_write_packet_to_buffer_meta(const void *packet, size_t length,
     return ESP_ERR_INVALID_ARG;
   }
 
+  /* Capture producers (802.15.4, BLE, Wi-Fi callbacks) can keep running after
+   * a capture stops and pcap_release_idle_resources() has freed the mutex and
+   * buffer. Taking a NULL mutex asserts inside xQueueSemaphoreTake(), so make
+   * "no capture open" a quiet no-op instead. */
+  if (pcap_mutex == NULL) {
+    return ESP_ERR_INVALID_STATE;
+  }
+
   if (xSemaphoreTake(pcap_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
     ESP_LOGE(PCAP_TAG, "Failed to take mutex");
     return ESP_ERR_TIMEOUT;
+  }
+
+  if (pcap_buffer == NULL || !s_capture_active) {
+    xSemaphoreGive(pcap_mutex);
+    return ESP_ERR_INVALID_STATE;
   }
 
   size_t actual_length;
@@ -1227,9 +1240,10 @@ static void pcap_release_idle_resources(void) {
   free(pcap_buffer);
   pcap_buffer = NULL;
   pcap_buffer_reset();
-  pcap_mutex = NULL;
   xSemaphoreGive(mutex);
-  vSemaphoreDelete(mutex);
+  /* pcap_mutex intentionally survives the idle capture. Producers only ever
+   * dereference that stable handle, while the buffer itself remains protected
+   * by it and is reallocated by pcap_init() for the next capture. */
 }
 
 void pcap_file_close() {
