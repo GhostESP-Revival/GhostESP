@@ -971,6 +971,8 @@ static uint8_t tdeck_voltage_to_percent(int mv) {
 
 #elif CONFIG_USE_TDISPLAY_S3
 #define _batAdcCh ADC1_GPIO4_CHANNEL
+#elif defined(CONFIG_FREENOVE_FNK0104B_LCD)
+#define _batAdcCh ADC1_GPIO9_CHANNEL
 #endif
 
 #ifndef CONFIG_USE_TDECK
@@ -1061,6 +1063,10 @@ int getBattery() {
 
 #ifdef CONFIG_USE_CARDPUTER
     // Cardputer divides the battery voltage roughly in half with a resistor divider.
+    // Scale the measured voltage back up to actual battery voltage.
+    mv = (mv * 2);
+#elif defined(CONFIG_FREENOVE_FNK0104B_LCD)
+    // FNK0104B divides the battery voltage roughly in half with a resistor divider.
     // Scale the measured voltage back up to actual battery voltage.
     mv = (mv * 2);
 #elif CONFIG_USE_TDECK

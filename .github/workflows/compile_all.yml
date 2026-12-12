@@ -68,6 +68,7 @@ jobs:
           - { name: "CrowPanel Advance 4.3-inch", idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.crowpanel_advance43",            zip_name: "CrowPanel_Advance_43.zip", ota: true, board_key: "crowpanel_advance43" }
           - { name: "CrowPanel Advance 3.5-inch", idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.crowpanel_advance35",            zip_name: "CrowPanel_Advance_35.zip", ota: true, board_key: "crowpanel_advance35" }
           - { name: "CrowPanel Advance 2.8-inch", idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.crowpanel_advance28",            zip_name: "CrowPanel_Advance_28.zip", ota: true, board_key: "crowpanel_advance28" }
+          - { name: "Freenove FNK0104B",     idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.freenove_fnk0104b",              zip_name: "Freenove_FNK0104B.zip" }
           - { name: "CrowPanel Advance 2.4-inch", idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.crowpanel_advance24",            zip_name: "CrowPanel_Advance_24.zip", ota: true, board_key: "crowpanel_advance24" }
           - { name: "Sunton_LCD",              idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.sunton7inch",                     zip_name: "Sunton_LCD.zip", ota: true, board_key: "sunton7inch" }
           - { name: "JC3248W535EN_LCD",        idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.JC3248W535EN",                    zip_name: "JC3248W535EN_LCD.zip", ota: true, board_key: "JC3248W535EN" }
