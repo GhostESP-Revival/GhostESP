@@ -292,7 +292,7 @@ typedef struct {
   bool rts_enabled;
   char sta_ssid[65];     // New field for Station SSID (Max 64 + null)
   char sta_password[65]; // New field for Station Password (Max 64 + null)
-  bool wifi_auto_reconnect; // Auto-reconnect to saved STA after involuntary disconnect
+  bool wifi_auto_reconnect; // Auto-connect saved STA at boot/after radio restore and reconnect after drop
 
   // Add RGB pin configuration fields
   int32_t rgb_data_pin; // Single-pin LED data pin, -1 if not used

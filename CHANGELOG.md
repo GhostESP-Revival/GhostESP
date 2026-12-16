@@ -47,6 +47,16 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 
 ### Fixed
 
+- Fixed switching back to `LONG_FAST` in the Meshtastic app after Mesh Discovery
+- Fixed Environmental Sweep crashing during the 802.15.4 phase when no PCAP capture was open
+- Fixed BLE scans failing to start after a cancelled or restarted scan; the scanner now retries and reports the NimBLE error code
+- Fixed saved Wi-Fi networks auto-connecting at boot and after scans when Wi-Fi Auto-Reconnect is disabled
+- Fixed wardriving falling back to Standalone after a helper status timeout and staying there until reboot; the helper now recovers on the next status or GhostLink reconnect
+- Fixed wardriving helpers rejecting valid upper 5 GHz channel plans
+- Fixed the Waveshare 7-inch display rendering upside down and failing to recognize SD cards
+- Fixed encoder PIN entry opening Favorites while rotating through the bottom numpad row
+- Fixed GhostLink peers waiting indefinitely for each other's GPS stream
+- Fixed motion Discord webhooks crashing when WiFi time synchronization was already running
 - Fixed BadUSB HID enumeration on affected ESP32-S3 boards, including Banshee Lite S3 - @14790897 (#440)
 - Fixed touch drag scrolling in Sentry settings
 - Improved Sentry scan reliability and added messages when a scanner fails to start

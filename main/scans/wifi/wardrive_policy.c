@@ -5,7 +5,7 @@ bool wd_channel_valid(uint8_t ch) {
     return (ch >= 1 && ch <= 14) ||
            (ch >= 36 && ch <= 64 && ch % 4 == 0) ||
            (ch >= 100 && ch <= 144 && ch % 4 == 0) ||
-           (ch >= 149 && ch <= 165 && (ch - 149) % 4 == 0);
+           (ch >= 149 && ch <= 177 && (ch - 149) % 4 == 0);
 }
 
 bool wd_plan_contains(const uint8_t *plan, size_t count, uint8_t ch) {

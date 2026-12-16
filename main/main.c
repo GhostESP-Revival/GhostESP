@@ -766,9 +766,10 @@ void app_main(void) {
 #endif
 
 #if defined(CONFIG_USING_SPI) && defined(CONFIG_SD_SPI_CS_PIN) && \
-    !defined(CONFIG_CROWPANEL_EPAPER_42)
+    !defined(CONFIG_CROWPANEL_EPAPER_42) && !defined(CONFIG_Waveshare_LCD)
     if (!ghostcam_manager_is_supported()) {
-        /* Keep the card deselected before any shared-bus display/touch traffic. */
+        /* Keep the card deselected before any shared-bus display/touch traffic.
+         * Waveshare 7-inch uses CH422G EXIO4 for SDCS; GPIO4 is touch IRQ. */
         gpio_reset_pin(CONFIG_SD_SPI_CS_PIN);
         gpio_set_direction(CONFIG_SD_SPI_CS_PIN, GPIO_MODE_OUTPUT);
         gpio_set_level(CONFIG_SD_SPI_CS_PIN, 1);
@@ -1018,7 +1019,7 @@ void app_main(void) {
     }
 
     ESP_LOGI(TAG, "Configuring WiFi STA from settings");
-    MEASURE_INIT_RAM("WiFi STA Config", wifi_manager_configure_sta_from_settings());
+    MEASURE_INIT_RAM("WiFi STA Config", wifi_manager_configure_sta_from_settings_auto());
 
     ESP_LOGI(TAG, "Initializing Comm Manager");
     {
