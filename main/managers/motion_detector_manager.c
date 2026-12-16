@@ -1,5 +1,6 @@
 #include "managers/motion_detector_manager.h"
 #include "core/glog.h"
+#include "managers/ghostcam_manager.h"
 #include "managers/sd_card_manager.h"
 #include "esp_camera.h"
 #include "esp_crt_bundle.h"
@@ -147,7 +148,8 @@ static bool save_snapshot_to_sd(camera_fb_t *fb, char *out_path, size_t out_path
 
     if (!sd_card_manager.is_initialized) {
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
-        if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0) {
+        if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0 ||
+            ghostcam_manager_is_supported()) {
             esp_err_t mount_ret = sd_card_mount_for_flush(&display_was_suspended);
             if (mount_ret != ESP_OK) {
                 glog("[MOTION] SD mount failed: %s\n", esp_err_to_name(mount_ret));
@@ -194,7 +196,8 @@ static bool should_auto_save_webhook_snapshot(void)
     bool sd_available = sd_card_manager.is_initialized;
 
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
-    if (!sd_available && strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0) {
+    if (!sd_available && (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0 ||
+                          ghostcam_manager_is_supported())) {
         sd_available = true;
     }
 #endif
