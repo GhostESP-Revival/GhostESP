@@ -150,7 +150,7 @@ static void chameleon_resume_ap(void) {
         vTaskDelay(pdMS_TO_TICKS(50));
         esp_err_t err_init = ap_manager_init();
         if (err_init == ESP_OK) {
-            wifi_manager_configure_sta_from_settings();
+            wifi_manager_configure_sta_from_settings_auto();
             (void)ap_manager_restore_after_attack("chameleon resume");
         }
         if (err_init != ESP_OK) {
@@ -169,7 +169,7 @@ static void chameleon_resume_ap(void) {
             esp_wifi_set_mode(m);
             esp_wifi_start();
             if ((m & WIFI_MODE_STA) != 0) {
-                wifi_manager_configure_sta_from_settings();
+                wifi_manager_configure_sta_from_settings_auto();
             }
         } else {
             ESP_LOGE(TAG, "Failed to reinit Wi-Fi driver: 0x%X", (unsigned int)err);

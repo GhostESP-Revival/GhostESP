@@ -352,7 +352,7 @@ static void ble_resume_networking(void) {
 #else
         esp_err_t err = ap_manager_init();
         if (err == ESP_OK) {
-            wifi_manager_configure_sta_from_settings();
+            wifi_manager_configure_sta_from_settings_auto();
             (void)ap_manager_restore_after_attack("ble resume");
         }
 #endif
@@ -398,7 +398,7 @@ static void ble_resume_networking(void) {
                 if (err != ESP_OK) {
                     ESP_LOGE(TAG_BLE, "Failed to start Wi-Fi: %s", esp_err_to_name(err));
                 } else if (mode & WIFI_MODE_STA) {
-                    wifi_manager_configure_sta_from_settings();
+                    wifi_manager_configure_sta_from_settings_auto();
                 }
             }
         } else {
@@ -866,8 +866,30 @@ bool ble_start_scanning(void) {
     int rc = ble_gap_disc(own_addr_type, BLE_HS_FOREVER, &disc_params, ble_gap_event_general,
                           NULL);
     if (rc != 0) {
-        ESP_LOGE(TAG_BLE, "Error starting BLE scan");
-        TERMINAL_VIEW_ADD_TEXT("Error starting BLE scan\n");
+        /* A cancelled scan can still leave the controller master procedure
+         * busy for a moment, and a freshly restarted host can race its own
+         * sync callback. Both settle within a few hundred milliseconds, so
+         * retry once instead of reporting a permanent failure. */
+        ESP_LOGW(TAG_BLE, "BLE scan start failed (rc=%d), retrying", rc);
+        if (rc == BLE_HS_EBUSY) {
+            /* A leftover connect procedure also makes discovery look busy. */
+            (void)ble_gap_conn_cancel();
+        }
+        if (ble_gap_disc_active()) {
+            (void)ble_gap_disc_cancel();
+        }
+        (void)ble_wait_for_scan_stop(500);
+        vTaskDelay(pdMS_TO_TICKS(150));
+        if (rc == BLE_HS_ENOTSYNCED) {
+            (void)wait_for_ble_ready();
+        }
+        rc = ble_gap_disc(own_addr_type, BLE_HS_FOREVER, &disc_params, ble_gap_event_general,
+                          NULL);
+    }
+    if (rc != 0) {
+        ESP_LOGE(TAG_BLE, "Error starting BLE scan (rc=%d, disc_active=%d)",
+                 rc, ble_gap_disc_active() ? 1 : 0);
+        TERMINAL_VIEW_ADD_TEXT("Error starting BLE scan (rc=%d)\n", rc);
         status_display_show_status("BLE Scan Fail");
         return false;
     } else {

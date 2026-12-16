@@ -62,6 +62,7 @@ extern RGBManager_t rgb_manager;
 // Kept local to avoid making this internal restore helper part of the public
 // wifi_manager API.
 void wifi_manager_configure_sta_from_settings(void);
+void wifi_manager_configure_sta_from_settings_auto(void);
 
 // Forward declarations
 static bool station_exists(const uint8_t *station_mac, const uint8_t *ap_bssid);
@@ -658,7 +659,7 @@ static void station_scan_abort_start(void) {
     (void)esp_wifi_set_promiscuous(false);
     (void)esp_wifi_stop();
     (void)ap_manager_restore_after_attack("station scan start failure");
-    wifi_manager_configure_sta_from_settings();
+    wifi_manager_configure_sta_from_settings_auto();
     wifi_manager_set_reconnect_hold(false);
 }
 
@@ -806,7 +807,7 @@ void station_scan_stop(void) {
     // ap_manager_stop_services() and never restored the AP. Restore it now
     // so the WebUI comes back regardless of which caller invoked stop.
     (void)ap_manager_restore_after_attack("station scan stop");
-    wifi_manager_configure_sta_from_settings();
+    wifi_manager_configure_sta_from_settings_auto();
     wifi_manager_set_reconnect_hold(false);
 
     glog("Station Scan Stopped. Found %d stations.\n", station_count);
