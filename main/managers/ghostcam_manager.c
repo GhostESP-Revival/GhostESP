@@ -1,5 +1,9 @@
 #include "managers/ghostcam_manager.h"
 
+#include "sdkconfig.h"
+
+#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_IDF_TARGET_ESP32S3)
+
 #include "driver/gpio.h"
 #include "driver/ledc.h"
 #include "esp_adc/adc_cali.h"
@@ -8,7 +12,6 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "sdkconfig.h"
 
 #include <string.h>
 
@@ -55,11 +58,7 @@ static bool s_adc_ready;
 static int s_filtered_mv = -1;
 
 bool ghostcam_manager_is_supported(void) {
-#if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_BUILD_CONFIG_TEMPLATE)
-    return strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "ghostcam") == 0;
-#else
-    return false;
-#endif
+    return true;
 }
 
 static uint8_t ghostcam_voltage_to_percentage(int mv) {
@@ -304,3 +303,39 @@ void ghostcam_manager_sd_mount_end(void) {
     }
     xSemaphoreGive(s_mutex);
 }
+
+#else
+
+bool ghostcam_manager_is_supported(void) { return false; }
+esp_err_t ghostcam_manager_init(void) { return ESP_ERR_NOT_SUPPORTED; }
+
+bool ghostcam_manager_get_battery(ghostcam_battery_t *out) {
+    if (!out) return false;
+    *out = (ghostcam_battery_t){
+        .available = false,
+        .voltage_mv = -1,
+        .percentage = -1,
+        .charging = false,
+    };
+    return false;
+}
+
+void ghostcam_manager_get_led(ghostcam_led_t *out) {
+    if (!out) return;
+    *out = (ghostcam_led_t){
+        .enabled = false,
+        .brightness = 0,
+        .sd_active = false,
+    };
+}
+
+esp_err_t ghostcam_manager_set_led(bool enabled, uint8_t brightness) {
+    (void)enabled;
+    (void)brightness;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+void ghostcam_manager_sd_mount_begin(void) {}
+void ghostcam_manager_sd_mount_end(void) {}
+
+#endif

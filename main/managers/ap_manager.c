@@ -80,9 +80,11 @@ static esp_err_t api_logs_handler(httpd_req_t *req);
 static esp_err_t api_esp_comm_status_handler(httpd_req_t *req);
 static esp_err_t api_esp_comm_control_handler(httpd_req_t *req);
 static esp_err_t api_esp_comm_send_handler(httpd_req_t *req);
+#ifdef CONFIG_GHOSTCAM
 static esp_err_t api_battery_handler(httpd_req_t *req);
 static esp_err_t api_led_get_handler(httpd_req_t *req);
 static esp_err_t api_led_post_handler(httpd_req_t *req);
+#endif
 
 static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_id,
                           void *event_data);
@@ -126,6 +128,7 @@ static bool is_safe_upload_filename(const char *name) {
     return strchr(name, '/') == NULL && strchr(name, '\\') == NULL && strstr(name, "..") == NULL;
 }
 
+#ifdef CONFIG_GHOSTCAM
 static esp_err_t send_json_response(httpd_req_t *req, cJSON *root) {
     if (!root) {
         httpd_resp_set_status(req, "500 Internal Server Error");
@@ -150,25 +153,36 @@ static esp_err_t send_api_error(httpd_req_t *req, const char *status, const char
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, message);
 }
+#endif
 
 static bool api_sd_card_begin(httpd_req_t *req, bool *display_was_suspended,
                               bool *jit_started) {
     if (display_was_suspended) *display_was_suspended = false;
     if (jit_started) *jit_started = false;
 
+#ifdef CONFIG_GHOSTCAM
     if (!sd_card_jit_begin(display_was_suspended, true)) {
         send_api_error(req, "503 Service Unavailable",
                        "{\"error\":\"SD card unavailable.\"}");
         return false;
     }
     if (jit_started) *jit_started = true;
+#else
+    (void)req;
+#endif
     return true;
 }
 
 static void api_sd_card_end(bool jit_started, bool display_was_suspended) {
+#ifdef CONFIG_GHOSTCAM
     if (jit_started) sd_card_jit_end(display_was_suspended);
+#else
+    (void)jit_started;
+    (void)display_was_suspended;
+#endif
 }
 
+#ifdef CONFIG_GHOSTCAM
 static esp_err_t api_battery_handler(httpd_req_t *req) {
     WEBUI_GUARD_OR_RETURN(req);
 
@@ -285,6 +299,7 @@ static esp_err_t api_led_post_handler(httpd_req_t *req) {
     cJSON_AddBoolToObject(root, "sd_active", current.sd_active);
     return send_json_response(req, root);
 }
+#endif
 
 static bool is_ip_in_ap_subnet(uint32_t addr_net_order) {
     ip4_addr_t addr = { .addr = addr_net_order };
@@ -2317,9 +2332,11 @@ static esp_err_t load_server_config(void) {
     ADD_URI_HANDLER("/api/esp_comm/status", HTTP_GET, api_esp_comm_status_handler);
     ADD_URI_HANDLER("/api/esp_comm/control", HTTP_POST, api_esp_comm_control_handler);
     ADD_URI_HANDLER("/api/esp_comm/send", HTTP_POST, api_esp_comm_send_handler);
+#ifdef CONFIG_GHOSTCAM
     ADD_URI_HANDLER("/api/battery", HTTP_GET, api_battery_handler);
     ADD_URI_HANDLER("/api/led", HTTP_GET, api_led_get_handler);
     ADD_URI_HANDLER("/api/led", HTTP_POST, api_led_post_handler);
+#endif
 #ifdef CONFIG_HAS_CAMERA
     ADD_URI_HANDLER("/camera", HTTP_GET, camera_stream_page_handler);
     ADD_URI_HANDLER("/camera/stream", HTTP_GET, camera_stream_http_handler);

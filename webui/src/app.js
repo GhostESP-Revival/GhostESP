@@ -13,6 +13,7 @@ const state = {
     battery: { available: false, voltage_mv: -1, percentage: -1, charging: false },
     led: { enabled: false, brightness: 100, sd_active: false },
   },
+  ghostcamProbed: false,
   logs: '',
   currentPath: '/mnt',
   pendingRiskCommand: null,
@@ -1415,11 +1416,27 @@ async function loadSettings() {
 }
 
 async function loadGhostcam() {
-  const [batteryRes, ledRes] = await Promise.all([
-    api('/api/battery', { cache: 'no-store' }),
-    api('/api/led', { cache: 'no-store' }),
-  ]);
-  if (!batteryRes.ok || !ledRes.ok) throw new Error('GhostCam API unavailable');
+  if (state.ghostcamProbed && !state.ghostcam.supported) return;
+
+  let batteryRes;
+  let ledRes;
+  try {
+    [batteryRes, ledRes] = await Promise.all([
+      api('/api/battery', { cache: 'no-store' }),
+      api('/api/led', { cache: 'no-store' }),
+    ]);
+  } catch (e) {
+    state.ghostcamProbed = true;
+    state.ghostcam.supported = false;
+    renderGhostcam();
+    return;
+  }
+  if (!batteryRes.ok || !ledRes.ok) {
+    state.ghostcamProbed = true;
+    state.ghostcam.supported = false;
+    renderGhostcam();
+    return;
+  }
   const battery = await batteryRes.json();
   const led = await ledRes.json();
   state.ghostcam = {
@@ -1427,6 +1444,7 @@ async function loadGhostcam() {
     battery,
     led,
   };
+  state.ghostcamProbed = true;
   renderGhostcam();
 }
 
