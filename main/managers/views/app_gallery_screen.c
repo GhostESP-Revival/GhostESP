@@ -35,6 +35,7 @@ LV_IMG_DECLARE(description);
 LV_IMG_DECLARE(storefront);
 
 #include "managers/plugin_manager.h"
+#include "managers/display_manager.h"
 #include "managers/settings_manager.h"
 #include "gui/accessibility_fonts.h"
 #include "gui/asset_pack.h"
@@ -1402,7 +1403,8 @@ static void apps_plugin_reload_done(void *arg) {
      * Main Menu; returning here (e.g. after launching a native app or
      * plugin) should preserve which category/item was selected instead of
      * always snapping back to the first icon. */
-    bool fresh_entry = (gui_router_previous_view() == &main_menu_view);
+    bool fresh_entry = (gui_router_previous_view() == &main_menu_view) &&
+                       !display_manager_is_orientation_relayout();
     if (fresh_entry) {
         in_submenu = false;
         current_category[0] = '\0';

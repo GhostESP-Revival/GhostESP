@@ -24,6 +24,9 @@ void crash_reporter_set_boot_crash(const char *panic_reason);
  */
 void crash_reporter_init(void);
 
+/* Dismiss any active crash popup before a display rotation. */
+void crash_reporter_on_orientation_changed(void);
+
 /* Returns true while the crash popup owns all local input. */
 bool crash_reporter_handle_input(const void *event);
 

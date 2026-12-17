@@ -14,6 +14,7 @@
 #include "gui/popup.h"
 #include "gui/screen_layout.h"
 #include "gui/theme_palette_api.h"
+#include "managers/display_manager.h"
 #include "managers/settings_manager.h"
 #include "gui/accessibility_fonts.h"
 #include "managers/sd_card_manager.h"
@@ -4597,7 +4598,7 @@ void subghz_view_create(void) {
 
 #ifdef CONFIG_USE_TOUCHSCREEN
     const int STATUS_BAR_HEIGHT = GUI_STATUS_BAR_HEIGHT;
-    const int TOUCH_BAR_HEIGHT = gui_touch_bar_height();
+    const int TOUCH_BAR_HEIGHT = gui_bottom_nav_height();
     int list_h = LV_VER_RES - STATUS_BAR_HEIGHT - TOUCH_BAR_HEIGHT;
     lv_obj_set_size(list, GUI_OPTIONS_LIST_WIDTH, list_h);
     lv_obj_align(list, LV_ALIGN_TOP_MID, 0, STATUS_BAR_HEIGHT);
@@ -4609,7 +4610,8 @@ void subghz_view_create(void) {
     s_freq_analyzer_row = options_view_add_item(s_ov, "Freq Analyzer", subghz_freq_analyzer_row_cb, NULL);
     s_waterfall_row = options_view_add_item(s_ov, "Waterfall", subghz_waterfall_row_cb, NULL);
     s_back_row = options_view_add_back_row(s_ov, subghz_back_row_cb, NULL);
-    if (gui_router_previous_view() == &main_menu_view) {
+    if (gui_router_previous_view() == &main_menu_view &&
+        !display_manager_is_orientation_relayout()) {
         s_root_selected_index = 0;
     }
     int root_item_count = options_view_get_item_count(s_ov);
@@ -4703,10 +4705,20 @@ static void get_subghz_callback(void **callback) {
     }
 }
 
+static bool subghz_view_rotation_busy(void) {
+    return s_popup != NULL || s_capture_popup != NULL || s_saved_popup != NULL ||
+           s_fa_popup != NULL || s_wf_popup != NULL ||
+           s_saved_delete_confirm != NULL || s_fa_scanning || s_wf_scanning ||
+           s_capture_waiting_signal || s_capture_remote_arm_pending ||
+           s_capture_defer_popup_open || s_capture_popup_open_pending ||
+           s_remote_stream_online || s_wf_remote_ready || s_in_saved_list;
+}
+
 View subghz_view = {
     .root = NULL,
     .create = subghz_view_create,
     .destroy = subghz_view_destroy,
+    .rotation_busy = subghz_view_rotation_busy,
     .input_callback = subghz_input_handler,
     .name = "SubGHz",
     .get_hardwareinput_callback = get_subghz_callback

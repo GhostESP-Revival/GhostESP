@@ -91,7 +91,11 @@ static int default_row_height(void) {
     int w = LV_HOR_RES;
     int h = LV_VER_RES;
     bool small = (w <= 240 || h <= 240);
-    return options_view_scale_row_height(small ? 40 : 55);
+    /* Short landscape panels lose 24px status + 34px touch bar; slightly
+     * denser rows keep a usable page visible instead of only ~4 rows. */
+    bool short_landscape = (w > h && h <= 360);
+    int base = small ? 40 : (short_landscape ? 44 : 55);
+    return options_view_scale_row_height(base);
 #endif
 }
 

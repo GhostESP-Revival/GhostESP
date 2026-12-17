@@ -1332,7 +1332,7 @@ void infrared_view_create(void) {
 
 #ifdef CONFIG_USE_TOUCHSCREEN
     const int STATUS_BAR_HEIGHT = GUI_STATUS_BAR_HEIGHT;
-    int list_h = LV_VER_RES - STATUS_BAR_HEIGHT - gui_touch_bar_height();
+    int list_h = LV_VER_RES - STATUS_BAR_HEIGHT - gui_bottom_nav_height();
     lv_obj_set_size(list, GUI_OPTIONS_LIST_WIDTH, list_h);
     lv_obj_align(list, LV_ALIGN_TOP_MID, 0, STATUS_BAR_HEIGHT);
 #endif
@@ -1383,7 +1383,8 @@ void infrared_view_create(void) {
     num_ir_items = options_view_get_item_count(g_ir_ov);
     /* Root-menu highlight only resets on a genuine fresh entry from the
      * Main Menu; returning here restores the previously highlighted row. */
-    if (gui_router_previous_view() == &main_menu_view) {
+    if (gui_router_previous_view() == &main_menu_view &&
+        !display_manager_is_orientation_relayout()) {
         selected_ir_index = 0;
     } else if (selected_ir_index < 0 || selected_ir_index >= num_ir_items) {
         selected_ir_index = 0;
@@ -2619,11 +2620,9 @@ static void create_unified_learning_popup(learning_popup_type_t type, learning_p
         if (pair_w < 0) pair_w = 0;
         lv_coord_t btn_w = pair_w / 2;
         if (btn_w < 60) btn_w = 60;
-        lv_coord_t left_x = edge + (btn_w / 2);
-        lv_coord_t right_x = -(edge + (btn_w / 2));
 
-        cancel_btn = popup_add_styled_button(popup, "Cancel", btn_w, 30, LV_ALIGN_BOTTOM_LEFT, left_x, -10, NULL, config->cancel_cb, NULL);
-        skip_btn = popup_add_styled_button(popup, "Skip", btn_w, 30, LV_ALIGN_BOTTOM_RIGHT, right_x, -10, NULL, config->skip_cb, NULL);
+        cancel_btn = popup_add_styled_button(popup, "Cancel", btn_w, 30, LV_ALIGN_BOTTOM_LEFT, edge, -10, NULL, config->cancel_cb, NULL);
+        skip_btn = popup_add_styled_button(popup, "Skip", btn_w, 30, LV_ALIGN_BOTTOM_RIGHT, -edge, -10, NULL, config->skip_cb, NULL);
         if (type == LEARNING_POPUP_EASY_LEARN) {
             easy_learn_cancel_btn = cancel_btn;
             easy_learn_skip_btn = skip_btn;
@@ -3352,11 +3351,9 @@ void create_signal_preview_popup(void)
     if (pair_w_btn < 0) pair_w_btn = 0;
     lv_coord_t btn_w = pair_w_btn / 2;
     if (btn_w < 60) btn_w = 60;
-    lv_coord_t left_x = edge_btn + (btn_w / 2);
-    lv_coord_t right_x = -(edge_btn + (btn_w / 2));
 
-    save_btn = popup_add_styled_button(signal_preview_popup, "Save", btn_w, 30, LV_ALIGN_BOTTOM_LEFT, left_x, -5, NULL, signal_preview_save_cb, NULL);
-    cancel_btn = popup_add_styled_button(signal_preview_popup, "Cancel", btn_w, 30, LV_ALIGN_BOTTOM_RIGHT, right_x, -5, NULL, signal_preview_cancel_cb, NULL);
+    save_btn = popup_add_styled_button(signal_preview_popup, "Save", btn_w, 30, LV_ALIGN_BOTTOM_LEFT, edge_btn, -5, NULL, signal_preview_save_cb, NULL);
+    cancel_btn = popup_add_styled_button(signal_preview_popup, "Cancel", btn_w, 30, LV_ALIGN_BOTTOM_RIGHT, -edge_btn, -5, NULL, signal_preview_cancel_cb, NULL);
     
     // Title
     popup_create_title_label(signal_preview_popup, "IR Signal Decoded", accessibility_get_font_body(), 10);
@@ -3687,10 +3684,23 @@ static void learn_remote_event_cb(lv_event_t *e) {
 }
 #endif
 
+static bool infrared_view_rotation_busy(void) {
+    bool busy = universal_task_handle != NULL || universals_task_handle != NULL ||
+                transmit_popup_delay_timer != NULL || transmitting_popup != NULL ||
+                dazzler_popup != NULL || ir_confirm_popup != NULL ||
+                infrared_manager_dazzler_is_active();
+#ifdef CONFIG_HAS_INFRARED_RX
+    busy = busy || ir_learning_task_handle != NULL || learning_popup != NULL ||
+           easy_learn_popup != NULL || signal_preview_popup != NULL;
+#endif
+    return busy;
+}
+
 View infrared_view = {
     .root = NULL,
     .create = infrared_view_create,
     .destroy = infrared_view_destroy,
+    .rotation_busy = infrared_view_rotation_busy,
     .name = "Infrared View",
     .get_hardwareinput_callback = NULL,
     .input_callback = infrared_view_input_cb

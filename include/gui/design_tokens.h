@@ -29,11 +29,17 @@
 #define GUI_CONTENT_MAX_W    LV_HOR_RES
 #define GUI_OPTIONS_LIST_WIDTH LV_MIN(LV_HOR_RES, GUI_CONTENT_MAX_W)
 #define GUI_OPTIONS_LIST_PAD_HOR GUI_SAFEAREA_HOR
+#if defined(CONFIG_BANSHEE_LITE_C5)
+/* The C5 uses the gesture navigation pill instead of the legacy touch bar. */
+#define GUI_HOME_SAFE_H      24
+#define GUI_LEGACY_TOUCH_BAR 0
+#else
 #define GUI_HOME_SAFE_H      0
+#define GUI_LEGACY_TOUCH_BAR 1
+#endif
 #define GUI_RADIUS_SM        8
 #define GUI_RADIUS_MD        12
 #define GUI_RADIUS_LG        16
-#define GUI_LEGACY_TOUCH_BAR 1
 #endif
 #define GUI_SAFEAREA_HOR    (GUI_GRID * 4)
 #define GUI_SAFEAREA_VER    (GUI_GRID * 2)

@@ -247,6 +247,7 @@ static void wizard_goto_step(SetupStep step) {
  * screen. The proportional term and the ceiling are unchanged, so touch panels
  * keep their finger-sized rows.
  * ------------------------------------------------------------------------ */
+#define WIZARD_PAGE_SIZE 8
 typedef struct {
     int title_y;
     int list_y;
@@ -257,12 +258,23 @@ typedef struct {
     int hint_gap;   /* distance from the screen bottom to the hint label */
 } wizard_rows_t;
 
-static void wizard_row_metrics(wizard_rows_t *m, const lv_font_t *row_font) {
-    m->title_y = STATUS_BAR_H + (USABLE_H * 3 / 100);
-    m->list_y = STATUS_BAR_H + (USABLE_H * 15 / 100);
-    m->list_h = USABLE_H * 70 / 100;
-    m->hint_gap = GUI_HOME_SAFE_H + (USABLE_H * 3 / 100);
-    if (m->hint_gap < GUI_HOME_SAFE_H + 3) m->hint_gap = GUI_HOME_SAFE_H + 3;
+static void wizard_row_metrics(wizard_rows_t *m, const lv_font_t *row_font,
+                               const lv_font_t *title_font) {
+    bool compact_landscape = (USABLE_W > USABLE_H && LV_VER_RES <= 360);
+    if (compact_landscape) {
+        m->title_y = STATUS_BAR_H + 2;
+        m->list_y = m->title_y + lv_font_get_line_height(title_font) + 2;
+        int hint_h = lv_font_get_line_height(row_font) + 6;
+        m->list_h = USABLE_H - (m->list_y - STATUS_BAR_H) - hint_h;
+        if (m->list_h < 40) m->list_h = 40;
+        m->hint_gap = 3;
+    } else {
+        m->title_y = STATUS_BAR_H + (USABLE_H * 3 / 100);
+        m->list_y = STATUS_BAR_H + (USABLE_H * 15 / 100);
+        m->list_h = USABLE_H * 70 / 100;
+        m->hint_gap = GUI_HOME_SAFE_H + (USABLE_H * 3 / 100);
+        if (m->hint_gap < GUI_HOME_SAFE_H + 3) m->hint_gap = GUI_HOME_SAFE_H + 3;
+    }
 
     m->pad_h = USABLE_W * 2 / 100;
     if (m->pad_h < 3) m->pad_h = 3;
@@ -276,6 +288,12 @@ static void wizard_row_metrics(wizard_rows_t *m, const lv_font_t *row_font) {
     if (margin < 2) margin = 2;
     int row_min = lv_font_get_line_height(row_font) + 2 * margin;
     int row_h = USABLE_H * 12 / 100;
+    if (compact_landscape) {
+        int gap = GUI_GRID / 2;
+        int avail = m->list_h - (2 * m->pad_v);
+        int fit_h = (avail - ((WIZARD_PAGE_SIZE - 1) * gap)) / WIZARD_PAGE_SIZE;
+        row_h = fit_h;
+    }
     if (row_h < row_min) row_h = row_min;
     if (row_h > 36) row_h = 36;
     if (row_h < 14) row_h = 14;
@@ -619,7 +637,6 @@ static void wizard_row_set_selected(lv_obj_t *row, bool selected, uint8_t theme_
  * preview index (see wizard_theme()). Row object user_data carries the global
  * option index, or -1/-2 for the prev/next rows.
  * ------------------------------------------------------------------------ */
-#define WIZARD_PAGE_SIZE 8
 
 static int s_opt_page_offset = 0;
 static int s_opt_page_size = WIZARD_PAGE_SIZE;
@@ -720,7 +737,7 @@ static void show_option_screen(const char *title_text, const char * const *optio
     const lv_font_t *body_font = get_body_font();
 
     wizard_rows_t rows;
-    wizard_row_metrics(&rows, body_font);
+    wizard_row_metrics(&rows, body_font, title_font);
 
     lv_obj_t *title = lv_label_create(root);
     lv_label_set_text(title, title_text);
@@ -799,7 +816,7 @@ static void show_country_screen(void) {
     const lv_font_t *body_font = get_body_font();
 
     wizard_rows_t rows;
-    wizard_row_metrics(&rows, body_font);
+    wizard_row_metrics(&rows, body_font, title_font);
 
     lv_obj_t *title = lv_label_create(root);
     lv_label_set_text(title, "Select Region");

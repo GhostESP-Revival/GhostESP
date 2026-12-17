@@ -116,6 +116,26 @@ static void crash_popup_poll_cb(lv_timer_t *timer) {
     }
 }
 
+void crash_reporter_on_orientation_changed(void) {
+    crash_reporter_state_t *state = s_state;
+    if (!state) return;
+    if (state->popup) {
+        /* Rebuild the visible crash popup for the new display geometry; its
+         * confirm callback still owns state cleanup. */
+        popup_confirm_close(&state->popup);
+        state->popup = NULL;
+        crash_popup_show();
+        return;
+    }
+    if (state->pending) {
+        /* Keep a not-yet-shown boot notification pending so it appears once
+         * the rotated UI is stable. */
+        return;
+    }
+    s_state = NULL;
+    free(state);
+}
+
 static void crash_popup_schedule_cb(void *arg) {
     (void)arg;
     crash_reporter_state_t *state = s_state;
@@ -126,6 +146,9 @@ static void crash_popup_schedule_cb(void *arg) {
 }
 
 #else
+
+void crash_reporter_on_orientation_changed(void) {
+}
 
 bool crash_reporter_handle_input(const void *event_data) {
     (void)event_data;

@@ -994,7 +994,7 @@ static void lockscreen_show_favorites(void) {
     // Reserve the touch bar height only when the bar is actually shown.
     // gui_touch_bar_height() returns 0 on large-screen targets where the bar
     // is hidden, so the list no longer leaves a 34px gap there.
-    const int touch_h = gui_touch_bar_height();
+    const int touch_h = gui_bottom_nav_height();
     // Overlay on lv_layer_top above lockscreen: one flat background color.
     s_fav_overlay = lv_obj_create(lv_layer_top());
     lv_obj_set_size(s_fav_overlay, LV_HOR_RES, LV_VER_RES - GUI_STATUS_BAR_H);

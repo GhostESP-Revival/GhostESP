@@ -993,10 +993,19 @@ static void get_cloud_store_callback(void **callback) {
     *callback = cloud_store_input;
 }
 
+static bool cloud_store_rotation_busy(void) {
+    if (s_progress || s_loading || s_confirm_popup) return true;
+    cloud_store_status_t status = cloud_store_get_status();
+    return status.state == CLOUD_STORE_STATE_FETCHING ||
+           status.state == CLOUD_STORE_STATE_DOWNLOADING ||
+           status.state == CLOUD_STORE_STATE_INSTALLING;
+}
+
 View cloud_store_view = {
     .root = NULL,
     .create = cloud_store_create,
     .destroy = cloud_store_destroy,
+    .rotation_busy = cloud_store_rotation_busy,
     .input_callback = cloud_store_input,
     .name = "Cloud Store",
     .get_hardwareinput_callback = get_cloud_store_callback,

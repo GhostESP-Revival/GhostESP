@@ -583,9 +583,14 @@ void ghostscript_runner_view_create(void) {
     lv_obj_t *content = gui_screen_create_content(s_root, GUI_STATUS_BAR_HEIGHT);
 #ifdef CONFIG_USE_TOUCHSCREEN
     /* Reserve the custom bar height only when the bar is actually shown;
-     * otherwise the content would leave a gap on large-screen targets. */
+     * otherwise leave the C5 gesture home-indicator inset or no gap on
+     * large-screen targets. */
     lv_coord_t content_h = LV_VER_RES - GUI_STATUS_BAR_HEIGHT -
+#if defined(CONFIG_BANSHEE_LITE_C5)
+        gui_bottom_nav_height();
+#else
         (gui_touch_bar_should_show() ? GS_RUNNER_TOUCH_BAR_HEIGHT : 0);
+#endif
     if (content_h < 32) content_h = 32;
     lv_obj_set_height(content, content_h);
 #endif
@@ -718,10 +723,15 @@ void ghostscript_runner_view_destroy(void) {
 
 static void get_cb(void **callback) { *callback = event_handler; }
 
+static bool ghostscript_runner_rotation_busy(void) {
+    return s_script_task != NULL || s_launch_timer != NULL;
+}
+
 View ghostscript_runner_view = {
     .root = NULL,
     .create = ghostscript_runner_view_create,
     .destroy = ghostscript_runner_view_destroy,
+    .rotation_busy = ghostscript_runner_rotation_busy,
     .input_callback = event_handler,
     .name = "GhostScript Runner",
     .get_hardwareinput_callback = get_cb,
