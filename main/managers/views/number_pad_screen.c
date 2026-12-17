@@ -58,6 +58,7 @@ static const char k_chars[NP_BTN_COUNT] = {
 };
 
 static void number_pad_create(void);
+static void number_pad_relayout(void);
 static void number_pad_destroy(void);
 static void handle_hardware_button_press_number_pad(InputEvent *event);
 static void get_number_pad_callback(void **callback);
@@ -291,6 +292,35 @@ static void number_pad_create(void) {
     display_manager_add_status_bar(title);
 }
 
+static void number_pad_relayout(void) {
+    char saved_input[sizeof(input_buffer)];
+    memcpy(saved_input, input_buffer, sizeof(saved_input));
+    int saved_pos = input_pos;
+    int saved_cursor = cursor_pos;
+
+    if (number_pad_view.root) {
+        lv_obj_clean(number_pad_view.root);
+        lv_obj_del(number_pad_view.root);
+    }
+    number_pad_view.root = NULL;
+    root = NULL;
+    content = NULL;
+    number_display = NULL;
+    numpad_cont = NULL;
+    for (int i = 0; i < NP_BTN_COUNT; i++) numpad_btns[i] = NULL;
+    touch_started = false;
+    touch_pressed_idx = -1;
+    suppress_click_idx = -1;
+    suppress_click_until_ms = 0;
+
+    number_pad_create();
+    memcpy(input_buffer, saved_input, sizeof(input_buffer));
+    input_pos = saved_pos;
+    cursor_pos = saved_cursor;
+    update_display();
+    refresh_focus();
+}
+
 static void number_pad_destroy(void) {
     if (number_pad_view.root) {
         lv_obj_clean(number_pad_view.root);
@@ -457,6 +487,7 @@ View number_pad_view = {
     .root = NULL,
     .create = number_pad_create,
     .destroy = number_pad_destroy,
+    .relayout = number_pad_relayout,
     .input_callback = handle_hardware_button_press_number_pad,
     .name = "Number Pad Screen",
     .get_hardwareinput_callback = get_number_pad_callback

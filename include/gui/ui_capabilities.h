@@ -13,6 +13,15 @@
 #define GUI_LARGE_TOUCH_UI 0
 #endif
 
+/* System edge gestures: the bottom home indicator, swipe-up Home,
+ * left-edge swipe Back, and top-edge pull Control Center. These started on
+ * the CrowPanel P4 and are also enabled on the Banshee Lite C5 touch panel. */
+#if GUI_LARGE_TOUCH_UI || defined(CONFIG_BANSHEE_LITE_C5)
+#define GUI_TOUCH_GESTURE_UI 1
+#else
+#define GUI_TOUCH_GESTURE_UI 0
+#endif
+
 #if defined(CONFIG_CROWPANEL_EPAPER_42)
 #define GUI_EPAPER 1
 #else

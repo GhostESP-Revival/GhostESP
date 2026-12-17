@@ -16,6 +16,8 @@ void progress_bar_view_set_subtext(progress_bar_view_t *view, const char *subtex
 void progress_bar_view_set_progress(progress_bar_view_t *view, size_t current, size_t total);
 void progress_bar_view_set_indeterminate(progress_bar_view_t *view);
 void progress_bar_view_close(progress_bar_view_t *view);
+/* Recompute the top-layer progress overlay geometry after a display rotation. */
+void progress_bar_view_on_orientation_changed(void);
 bool progress_bar_view_is_active(const progress_bar_view_t *view);
 
 #ifdef __cplusplus

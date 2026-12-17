@@ -291,10 +291,15 @@ static void get_channel_congestion_callback(void **callback) {
     if (callback) *callback = channel_congestion_view.input_callback;
 }
 
+static bool channel_congestion_rotation_busy(void) {
+    return s_scan_running || s_scan_status != NULL || s_poll_timer != NULL;
+}
+
 View channel_congestion_view = {
     .root = NULL,
     .create = channel_congestion_create,
     .destroy = channel_congestion_destroy,
+    .rotation_busy = channel_congestion_rotation_busy,
     .name = "Channel Congestion",
     .get_hardwareinput_callback = get_channel_congestion_callback,
     .input_callback = congestion_input_callback,

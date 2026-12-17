@@ -1,6 +1,9 @@
 dependencies:
   espressif/cjson: ^1.7.19~1
-  espressif/esp_lcd_axs15231b: ==1.0.0
+  espressif/esp_lcd_axs15231b:
+    version: ==1.0.0
+    # The tracked copy uses rgb_ele_order and supports ESP-IDF 6.1.
+    override_path: ../components/espressif__esp_lcd_axs15231b
   espressif/esp_io_expander_tca95xx_16bit: ^2.0.0
   espressif/max17048:
     version: ==0.2.0
@@ -59,11 +62,3 @@ dependencies:
     rules:
     - if: target in ["esp32p4"]
 
-overrides:
-  - espressif/esp_lcd_axs15231b:
-      with:
-        espressif__esp_lcd_axs15231b:
-          path: ../components/espressif__esp_lcd_axs15231b
-          rules:
-            - if: 'target == "esp32s3" && $CONFIG{JC3248W535EN_LCD} == True'
-      reason: "Only JC3248W535EN needs the tracked rgb_ele_order copy for ESP-IDF 6.1; other targets keep the registry 1.0.0 release."

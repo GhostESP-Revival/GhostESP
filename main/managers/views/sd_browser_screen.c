@@ -478,7 +478,7 @@ static void sd_browser_delete_cb(lv_event_t *e) {
     if (!browser_detail) return;
 
 #ifdef CONFIG_USE_TOUCHSCREEN
-    detail_view_set_bottom_reserved(browser_detail, gui_touch_bar_height());
+    detail_view_set_bottom_reserved(browser_detail, gui_bottom_nav_height());
 #endif
 
     detail_view_add_info(browser_detail, "Name", selected_entry->name);
@@ -601,7 +601,7 @@ static void sd_browser_view_contents_cb(lv_event_t *e) {
     if (!browser_detail) return;
 
 #ifdef CONFIG_USE_TOUCHSCREEN
-    detail_view_set_bottom_reserved(browser_detail, gui_touch_bar_height());
+    detail_view_set_bottom_reserved(browser_detail, gui_bottom_nav_height());
 #endif
 
     sd_browser_add_file_preview(browser_detail);
@@ -646,7 +646,7 @@ static void sd_browser_show_selected_file_detail(void) {
     if (!browser_detail) return;
 
 #ifdef CONFIG_USE_TOUCHSCREEN
-    detail_view_set_bottom_reserved(browser_detail, gui_touch_bar_height());
+    detail_view_set_bottom_reserved(browser_detail, gui_bottom_nav_height());
 #endif
 
     char folder[96];
@@ -766,7 +766,7 @@ static void sd_browser_show_list(void) {
 #ifdef CONFIG_USE_TOUCHSCREEN
     lv_obj_t *list = options_view_get_list(browser_options);
     if (list && lv_obj_is_valid(list)) {
-        int container_height = LV_VER_RES - GUI_STATUS_BAR_H - gui_touch_bar_height();
+        int container_height = LV_VER_RES - GUI_STATUS_BAR_H - gui_bottom_nav_height();
         lv_obj_set_size(list, GUI_OPTIONS_LIST_WIDTH, container_height);
         lv_obj_align(list, LV_ALIGN_TOP_MID, 0, GUI_STATUS_BAR_H);
     }

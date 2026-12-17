@@ -917,7 +917,7 @@ void wardriving_view_create(void) {
 #ifdef CONFIG_USE_TOUCHSCREEN
     /* Leave room for the bottom control bar so the last card isn't hidden. */
     lv_obj_set_size(content, LV_HOR_RES,
-                    LV_VER_RES - GUI_STATUS_BAR_HEIGHT - gui_touch_bar_height());
+                    LV_VER_RES - GUI_STATUS_BAR_HEIGHT - gui_bottom_nav_height());
 #endif
     lv_obj_add_flag(content, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(content, LV_DIR_VER);
@@ -1209,10 +1209,16 @@ static void get_wardriving_callback(void **callback) {
     }
 }
 
+static bool wardriving_view_rotation_busy(void) {
+    return wardriving_scan_mode || wardriving_ble_mode || wardriving_dual_mode ||
+           wardriving_owns_csv_session;
+}
+
 View wardriving_view = {
     .root = NULL,
     .create = wardriving_view_create,
     .destroy = wardriving_view_destroy,
+    .rotation_busy = wardriving_view_rotation_busy,
     .input_callback = wardriving_input_callback,
     .name = "WardrivingView",
     .get_hardwareinput_callback = get_wardriving_callback

@@ -1486,10 +1486,15 @@ static void get_nrf24_analyzer_callback(void **callback) {
     }
 }
 
+static bool nrf24_analyzer_rotation_busy(void) {
+    return s_root != NULL || s_hw_ready || s_remote_stream_online || s_remote_mode;
+}
+
 View nrf24_analyzer_view = {
     .root = NULL,
     .create = nrf24_analyzer_create,
     .destroy = nrf24_analyzer_destroy,
+    .rotation_busy = nrf24_analyzer_rotation_busy,
     .input_callback = nrf24_input_handler,
     .name = "NRF24 Analyzer",
     .get_hardwareinput_callback = get_nrf24_analyzer_callback

@@ -445,7 +445,7 @@ void badble_view_create(void) {
 #ifdef CONFIG_USE_TOUCHSCREEN
     int screen_height = LV_VER_RES;
     const int STATUS_BAR_HEIGHT = GUI_STATUS_BAR_H;
-    const int BUTTON_AREA_HEIGHT = gui_touch_bar_height();
+    const int BUTTON_AREA_HEIGHT = gui_bottom_nav_height();
     int container_height = screen_height - STATUS_BAR_HEIGHT - BUTTON_AREA_HEIGHT;
     lv_obj_set_size(menu_container, GUI_OPTIONS_LIST_WIDTH, container_height);
     lv_obj_align(menu_container, LV_ALIGN_TOP_MID, 0, STATUS_BAR_HEIGHT);
@@ -453,10 +453,12 @@ void badble_view_create(void) {
 
     /* Restore the submenu/row that was active before the view was swapped
      * away; only a fresh entry from the main menu starts at the root. */
-    if (gui_router_previous_view() == &main_menu_view) {
+    if (gui_router_previous_view() == &main_menu_view &&
+        !display_manager_is_orientation_relayout()) {
         current_menu_state = BADBLE_MENU_MAIN;
         selected_item_index = 0;
-    } else if (gui_router_previous_view() == &keyboard_view) {
+    } else if (gui_router_previous_view() == &keyboard_view &&
+               !display_manager_is_orientation_relayout()) {
         /* Leaving the live typing screen ends the BadBLE session: tear the
          * BLE profile down so the radio and RAM are released immediately. */
         (void)badble_manager_stop();
