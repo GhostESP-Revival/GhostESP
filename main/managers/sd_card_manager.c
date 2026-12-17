@@ -687,10 +687,9 @@ esp_err_t sd_card_init(void) {
    * explicit init calls JIT as well, rather than leaving the LED detached from
    * a permanently mounted card. */
   if (ghostcam_manager_is_supported()) {
-    bool was_mounted = sd_card_manager.is_initialized;
     bool display_was_suspended = false;
     ret = sd_card_mount_for_flush(&display_was_suspended);
-    if (ret == ESP_OK && !was_mounted) {
+    if (ret == ESP_OK) {
       ret = sd_card_setup_directory_structure();
       sd_card_unmount_after_flush(display_was_suspended);
     }
@@ -1399,6 +1398,8 @@ void sd_card_unmount_after_flush(bool display_was_suspended) {
     s_sd_jit_display_suspended = false;
     if (sd_card_manager.is_initialized) {
       sd_card_unmount_with_context(SD_UNMOUNT_CONTEXT_JIT);
+    } else {
+      ghostcam_manager_sd_mount_end();
     }
   }
 
@@ -1461,6 +1462,38 @@ void sd_card_jit_end(bool display_was_suspended) {
         return;
     }
     sd_card_unmount_after_flush(display_was_suspended);
+}
+
+/* GhostCam shares GPIO7 between the LED and the SD clock, so the storage
+ * helpers below mount on demand and release the pin again when the call
+ * finishes. This keeps direct sd_card_* callers working even when they do not
+ * wrap a whole multi-step operation in sd_card_jit_begin/end. Existing JIT
+ * scopes already have the card mounted, so the guard becomes a no-op there.
+ * Restricted to GhostCam so other JIT boards keep their existing timing. */
+typedef struct {
+    bool display_was_suspended;
+    bool mounted_here;
+} sd_card_auto_jit_guard_t;
+
+static bool sd_card_auto_jit_begin(sd_card_auto_jit_guard_t *guard) {
+    guard->display_was_suspended = false;
+    guard->mounted_here = false;
+    if (!ghostcam_manager_is_supported() || !sd_card_needs_jit_mount()) {
+        return sd_card_manager.is_initialized;
+    }
+    if (s_msc_owns_sd) return false;
+    /* Even when another caller already has the card mounted, take a nested
+     * JIT reference so a concurrent unmount cannot release GPIO7 mid-operation. */
+    if (sd_card_mount_for_flush(&guard->display_was_suspended) != ESP_OK) return false;
+    guard->mounted_here = true;
+    return true;
+}
+
+static void sd_card_auto_jit_end(sd_card_auto_jit_guard_t *guard) {
+    if (guard->mounted_here) {
+        sd_card_unmount_after_flush(guard->display_was_suspended);
+        guard->mounted_here = false;
+    }
 }
 
 void sd_card_unmount_with_context(sd_unmount_context_t context) {
@@ -1683,15 +1716,18 @@ esp_err_t sd_card_resume_from_usb_msc(void) {
 }
 
 esp_err_t sd_card_append_file(const char *path, const void *data, size_t size) {
-  if (!sd_card_manager.is_initialized) {
+  sd_card_auto_jit_guard_t guard;
+  if (!sd_card_auto_jit_begin(&guard)) {
     printf("Storage is not initialized. Cannot append to file.\n");
     return ESP_FAIL;
   }
+  esp_err_t ret = ESP_OK;
 
   FILE *f = fopen(path, "ab");
   if (f == NULL) {
     printf("Failed to open file for appending\n");
-    return ESP_FAIL;
+    ret = ESP_FAIL;
+    goto cleanup;
   }
   size_t written = fwrite(data, 1, size, f);
   int write_failed = ferror(f);
@@ -1699,44 +1735,58 @@ esp_err_t sd_card_append_file(const char *path, const void *data, size_t size) {
   if (write_failed || written != size) {
     printf("Failed to append full data to file: %s (%zu/%zu bytes)\n", path, written,
            size);
-    return ESP_FAIL;
+    ret = ESP_FAIL;
+    goto cleanup;
   }
   printf("Data appended to file: %s\n", path);
-  return ESP_OK;
+
+cleanup:
+  sd_card_auto_jit_end(&guard);
+  return ret;
 }
 
 esp_err_t sd_card_write_file(const char *path, const void *data, size_t size) {
-  if (!sd_card_manager.is_initialized) {
+  sd_card_auto_jit_guard_t guard;
+  if (!sd_card_auto_jit_begin(&guard)) {
     printf("Storage is not initialized. Cannot write to file.\n");
     return ESP_FAIL;
   }
+  esp_err_t ret = ESP_OK;
 
   FILE *f = fopen(path, "wb");
   if (f == NULL) {
     printf("Failed to open file for writing\n");
-    return ESP_FAIL;
+    ret = ESP_FAIL;
+    goto cleanup;
   }
   size_t written = fwrite(data, 1, size, f);
   int write_failed = ferror(f);
   fclose(f);
   if (write_failed || written != size) {
     printf("Failed to write full file: %s (%zu/%zu bytes)\n", path, written, size);
-    return ESP_FAIL;
+    ret = ESP_FAIL;
+    goto cleanup;
   }
   printf("File written: %s\n", path);
-  return ESP_OK;
+
+cleanup:
+  sd_card_auto_jit_end(&guard);
+  return ret;
 }
 
 esp_err_t sd_card_read_file(const char *path) {
-  if (!sd_card_manager.is_initialized) {
+  sd_card_auto_jit_guard_t guard;
+  if (!sd_card_auto_jit_begin(&guard)) {
     printf("Storage is not initialized. Cannot read from file.\n");
     return ESP_FAIL;
   }
+  esp_err_t ret = ESP_OK;
 
   FILE *f = fopen(path, "r");
   if (f == NULL) {
     printf("Failed to open file for reading\n");
-    return ESP_FAIL;
+    ret = ESP_FAIL;
+    goto cleanup;
   }
   char line[64];
   while (fgets(line, sizeof(line), f) != NULL) {
@@ -1744,7 +1794,10 @@ esp_err_t sd_card_read_file(const char *path) {
   }
   fclose(f);
   printf("File read: %s\n", path);
-  return ESP_OK;
+
+cleanup:
+  sd_card_auto_jit_end(&guard);
+  return ret;
 }
 
 static bool has_full_permissions(const char *path) {
@@ -1758,10 +1811,12 @@ static bool has_full_permissions(const char *path) {
 }
 
 esp_err_t sd_card_create_directory(const char *path) {
-  if (!sd_card_manager.is_initialized) {
+  sd_card_auto_jit_guard_t guard;
+  if (!sd_card_auto_jit_begin(&guard)) {
     printf("Storage is not initialized. Cannot create directory.\n");
     return ESP_FAIL;
   }
+  esp_err_t ret = ESP_OK;
 
   if (sd_card_exists(path)) {
     if (!has_full_permissions(path)) {
@@ -1771,37 +1826,41 @@ esp_err_t sd_card_create_directory(const char *path) {
 
       if (rmdir(path) != 0) {
         printf("Failed to remove directory: %s\n", path);
-        return ESP_FAIL;
+        ret = ESP_FAIL;
+        goto cleanup;
       }
 
       int res = mkdir(path, 0777);
       if (res != 0) {
         printf("Failed to create directory: %s\n", path);
-        return ESP_FAIL;
+        ret = ESP_FAIL;
+        goto cleanup;
       }
-
-    } else {
-      return ESP_OK;
     }
-    return ESP_OK;
+    goto cleanup;
   }
 
   int res = mkdir(path, 0777);
   if (res != 0) {
     printf("Failed to create directory: %s\n", path);
-    return ESP_FAIL;
+    ret = ESP_FAIL;
+    goto cleanup;
   }
 
-  return ESP_OK;
+cleanup:
+  sd_card_auto_jit_end(&guard);
+  return ret;
 }
 
 bool sd_card_exists(const char *path) {
-  struct stat st;
-  if (stat(path, &st) == 0) {
-    return true;
-  } else {
+  sd_card_auto_jit_guard_t guard;
+  if (!sd_card_auto_jit_begin(&guard)) {
     return false;
   }
+  struct stat st;
+  bool found = stat(path, &st) == 0;
+  sd_card_auto_jit_end(&guard);
+  return found;
 }
 
 static esp_err_t ensure_sd_dir_exists(const char *path) {
@@ -1815,7 +1874,7 @@ static esp_err_t ensure_sd_dir_exists(const char *path) {
   return ESP_OK;
 }
 
-esp_err_t sd_card_setup_directory_structure() {
+static esp_err_t sd_card_setup_directory_structure_locked(void) {
   const char *root_dir = SD_GHOSTESP_ROOT;
   const char *logs_dir = SD_DIR_LOGS;
   const char *coredumps_dir = SD_DIR_COREDUMPS;
@@ -1958,6 +2017,16 @@ esp_err_t sd_card_setup_directory_structure() {
 #endif
 
   return ESP_OK;
+}
+
+esp_err_t sd_card_setup_directory_structure(void) {
+  sd_card_auto_jit_guard_t guard;
+  if (!sd_card_auto_jit_begin(&guard)) {
+    return ESP_FAIL;
+  }
+  esp_err_t ret = sd_card_setup_directory_structure_locked();
+  sd_card_auto_jit_end(&guard);
+  return ret;
 }
 
 // New SD card pin configuration functions
@@ -2170,10 +2239,15 @@ bool sd_card_is_virtual_storage() {
 }
 
 int get_evil_portal_list(char portal_names[MAX_PORTALS][MAX_PORTAL_NAME]) {
+    sd_card_auto_jit_guard_t guard;
+    if (!sd_card_auto_jit_begin(&guard)) {
+        return -1;
+    }
     const char *portal_dir = "/mnt/ghostesp/evil_portal/portals";
     DIR *dir = opendir(portal_dir);
     if (!dir){
         ESP_LOGW(TAG, "Failed to open directory: %s\n", portal_dir);
+        sd_card_auto_jit_end(&guard);
         return -1; // Return -1 if directory cannot be opened
     }
     ESP_LOGI(TAG, "Listing portals in directory: %s\n", portal_dir);
@@ -2205,6 +2279,7 @@ int get_evil_portal_list(char portal_names[MAX_PORTALS][MAX_PORTAL_NAME]) {
         }
     }
     closedir(dir);
+    sd_card_auto_jit_end(&guard);
     return count;
 }
 
@@ -2215,9 +2290,13 @@ int sd_card_list_dir_paged(const char *dir_path, const char *ext,
     if (out_has_more) *out_has_more = false;
     if (!dir_path || !out_names || max_count <= 0) return -1;
 
+    sd_card_auto_jit_guard_t guard;
+    if (!sd_card_auto_jit_begin(&guard)) return -1;
+
     DIR *dir = opendir(dir_path);
     if (!dir) {
         ESP_LOGW(TAG, "sd_card_list_dir_paged: failed to open '%s'", dir_path);
+        sd_card_auto_jit_end(&guard);
         return -1;
     }
 
@@ -2259,5 +2338,6 @@ int sd_card_list_dir_paged(const char *dir_path, const char *ext,
     }
 
     closedir(dir);
+    sd_card_auto_jit_end(&guard);
     return collected;
 }

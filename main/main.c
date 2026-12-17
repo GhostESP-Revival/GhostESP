@@ -656,15 +656,6 @@ static void deferred_sd_init_task(void *arg) {
     vTaskDelete(NULL);
     return;
 #endif
-    if (ghostcam_manager_is_supported()) {
-        ESP_LOGI(TAG, "SD init skipped: GhostCam uses JIT SD mounting");
-#ifdef CONFIG_WITH_SCREEN
-        boot_status_set_progress(100.0f, "SD uses JIT mounting");
-        boot_status_signal_completion();
-#endif
-        vTaskDelete(NULL);
-        return;
-    }
     ESP_LOGI(TAG, "Deferred SD Card init starting");
 
 #ifdef CONFIG_WITH_SCREEN

@@ -1105,6 +1105,20 @@ static bool ota_sd_read_expected_sha256(const char *firmware_path, char *out_hex
 
 static void ota_sd_update_task(void *pv) {
     (void)pv;
+    bool display_was_suspended = false;
+    bool jit_mounted = false;
+    FILE *f = NULL;
+    uint8_t *chunk_buf = NULL;
+
+    if (!sd_card_manager.is_initialized) {
+        if (!sd_card_needs_jit_mount() ||
+            !sd_card_jit_begin(&display_was_suspended, false)) {
+            ota_set_error("SD card unavailable");
+            goto cleanup;
+        }
+        jit_mounted = true;
+    }
+
     ota_set_state(OTA_STATE_DOWNLOADING);
     status_display_show_status("Reading SD firmware...");
     size_t sd_ota_internal_free_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
@@ -1119,24 +1133,20 @@ static void ota_sd_update_task(void *pv) {
         } else {
             ota_set_error("No firmware.bin on SD card");
         }
-        vTaskDelete(NULL);
-        return;
+        goto cleanup;
     }
 
-    FILE *f = fopen(firmware_path, "rb");
+    f = fopen(firmware_path, "rb");
     if (!f) {
         ota_set_error("SD firmware file unreadable");
-        vTaskDelete(NULL);
-        return;
+        goto cleanup;
     }
     fseek(f, 0, SEEK_END);
     long file_size = ftell(f);
     fseek(f, 0, SEEK_SET);
     if (file_size <= 0) {
-        fclose(f);
         ota_set_error("SD firmware file is empty or unreadable");
-        vTaskDelete(NULL);
-        return;
+        goto cleanup;
     }
 
     char expected_sha256[65] = {0};
@@ -1152,14 +1162,12 @@ static void ota_sd_update_task(void *pv) {
     xSemaphoreGive(s_status_mutex);
 
     if (ota_manager_raw_write_begin((size_t)file_size) != ESP_OK) {
-        fclose(f);
         ota_set_error("Failed to begin OTA write");
-        vTaskDelete(NULL);
-        return;
+        goto cleanup;
     }
 
     status_display_show_status("Flashing from SD...");
-    uint8_t *chunk_buf = malloc(OTA_SD_READ_CHUNK_SIZE);
+    chunk_buf = malloc(OTA_SD_READ_CHUNK_SIZE);
     bool ok = (chunk_buf != NULL);
     if (!chunk_buf) {
         ota_set_error("Out of memory reading SD firmware");
@@ -1178,20 +1186,20 @@ static void ota_sd_update_task(void *pv) {
         ok = false;
     }
     free(chunk_buf);
+    chunk_buf = NULL;
     fclose(f);
+    f = NULL;
 
     if (!ok) {
         ota_manager_raw_write_abort();
-        vTaskDelete(NULL);
-        return;
+        goto cleanup;
     }
 
     ota_set_state(OTA_STATE_VERIFYING);
     esp_err_t err = ota_manager_raw_write_finish(have_hash ? expected_sha256 : NULL);
     if (err != ESP_OK) {
         // ota_manager_raw_write_finish() already set an error message.
-        vTaskDelete(NULL);
-        return;
+        goto cleanup;
     }
 
     ota_set_state(OTA_STATE_READY_TO_REBOOT);
@@ -1202,15 +1210,25 @@ static void ota_sd_update_task(void *pv) {
              (int)((long)sd_ota_internal_free_before - (long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
              (int)((long)sd_ota_psram_free_before - (long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+    if (jit_mounted) {
+        sd_card_jit_end(display_was_suspended);
+        jit_mounted = false;
+    }
     vTaskDelay(pdMS_TO_TICKS(1500));
     esp_restart();
+
+cleanup:
+    if (f) fclose(f);
+    free(chunk_buf);
+    if (jit_mounted) sd_card_jit_end(display_was_suspended);
+    vTaskDelete(NULL);
 }
 
 esp_err_t ota_manager_start_update_from_sd(void) {
     if (!ota_manager_is_supported()) {
         return ESP_ERR_NOT_SUPPORTED;
     }
-    if (!sd_card_manager.is_initialized) {
+    if (!sd_card_manager.is_initialized && !sd_card_needs_jit_mount()) {
         return ESP_ERR_INVALID_STATE;
     }
     BaseType_t rc = xTaskCreate(ota_sd_update_task, "ota_sd",

@@ -22,6 +22,7 @@
 #include "core/dns_server.h"
 #include "core/glog.h"
 #include "core/sinkhole_https.h"
+#include "managers/sd_card_manager.h"
 #include "sdkconfig.h"
 
 #if CONFIG_GHOSTESP_SINKHOLE_HTTPS
@@ -132,34 +133,34 @@ static const char *s_default_page =
 // --- Small helpers -------------------------------------------------------
 
 static char *read_whole_file(const char *path, size_t max_size, size_t *out_len) {
+    bool display_was_suspended = false;
+    if (!sd_card_jit_begin(&display_was_suspended, false)) return NULL;
+
+    char *result = NULL;
     FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
+    if (f) {
+        if (fseek(f, 0, SEEK_END) == 0) {
+            long size = ftell(f);
+            if (size > 0 && size <= (long)max_size) {
+                rewind(f);
+                char *buf = malloc((size_t)size + 1);
+                if (buf) {
+                    size_t got = fread(buf, 1, (size_t)size, f);
+                    if (got == (size_t)size) {
+                        buf[got] = '\0';
+                        if (out_len) *out_len = got;
+                        result = buf;
+                    } else {
+                        free(buf);
+                    }
+                }
+            }
+        }
+        fclose(f);
+    }
 
-    if (fseek(f, 0, SEEK_END) != 0) {
-        fclose(f);
-        return NULL;
-    }
-    long size = ftell(f);
-    if (size <= 0 || size > (long)max_size) {
-        fclose(f);
-        return NULL;
-    }
-    rewind(f);
-
-    char *buf = malloc((size_t)size + 1);
-    if (!buf) {
-        fclose(f);
-        return NULL;
-    }
-    size_t got = fread(buf, 1, (size_t)size, f);
-    fclose(f);
-    if (got != (size_t)size) {
-        free(buf);
-        return NULL;
-    }
-    buf[got] = '\0';
-    if (out_len) *out_len = got;
-    return buf;
+    sd_card_jit_end(display_was_suspended);
+    return result;
 }
 
 static void lock(void) {

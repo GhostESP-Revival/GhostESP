@@ -100,22 +100,16 @@ static bool process_config_line(const char *key, const char *value) {
 
 esp_err_t config_manager_load_from_sd(void) {
     // Mount SD card using JIT mounting (for Wired Hatters Banshee and similar configs)
-    bool was_mounted_before = sd_card_manager.is_initialized;
-    bool did_mount = false;
     bool display_was_suspended = false;
     esp_err_t mount_err = sd_card_mount_for_flush(&display_was_suspended);
     if (mount_err != ESP_OK) {
         glog("Config: Failed to mount SD card: %s\n", esp_err_to_name(mount_err));
         return mount_err;
     }
-    did_mount = !was_mounted_before;
     
     FILE *f = fopen(CONFIG_FILE_PATH, "r");
     if (!f) {
-        // Config file doesn't exist - unmount only if this function mounted SD
-        if (did_mount) {
-            sd_card_unmount_after_flush(display_was_suspended);
-        }
+        sd_card_unmount_after_flush(display_was_suspended);
         return ESP_ERR_NOT_FOUND;
     }
     
@@ -173,10 +167,8 @@ esp_err_t config_manager_load_from_sd(void) {
     
     fclose(f);
     
-    // Unmount SD card after reading only when mounted in this function
-    if (did_mount) {
-        sd_card_unmount_after_flush(display_was_suspended);
-    }
+    // Release this call's JIT mount reference (no-op when depth was not taken).
+    sd_card_unmount_after_flush(display_was_suspended);
     
     if (settings_applied > 0) {
         glog("Config: Successfully applied %d settings from config.cfg\n", settings_applied);

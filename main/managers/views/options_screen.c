@@ -897,7 +897,7 @@ static void ota_show_sd_install_confirm(void) {
         ota_status_show_result("SD Update Unavailable", "SD card firmware install is not available on this board.");
         return;
     }
-    if (!sd_card_manager.is_initialized) {
+    if (!sd_card_manager.is_initialized && !sd_card_needs_jit_mount()) {
         ota_status_show_result("SD Update", "SD card not mounted.");
         return;
     }
