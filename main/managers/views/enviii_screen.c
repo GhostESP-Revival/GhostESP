@@ -902,7 +902,7 @@ void enviii_create(void) {
     lv_obj_t *content = gui_screen_create_content(enviii_container, GUI_STATUS_BAR_HEIGHT);
     enviii_content = content;
 #ifdef CONFIG_USE_TOUCHSCREEN
-    const int touch_bar_h = gui_touch_bar_height();
+    const int touch_bar_h = gui_bottom_nav_height();
     lv_obj_set_size(content, LV_HOR_RES, LV_VER_RES - GUI_STATUS_BAR_HEIGHT - touch_bar_h);
 #endif
     lv_obj_add_flag(content, LV_OBJ_FLAG_SCROLLABLE);

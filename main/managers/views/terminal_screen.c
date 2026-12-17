@@ -1002,6 +1002,71 @@ void terminal_view_create(void) {
     
     createdTimeInMs = (unsigned long)(esp_timer_get_time() / 1000ULL);
 }
+
+static void terminal_view_relayout(void) {
+    if (!terminal_view.root || !lv_obj_is_valid(terminal_view.root)) {
+        terminal_view_create();
+        return;
+    }
+
+    lv_obj_set_size(terminal_view.root, LV_HOR_RES, LV_VER_RES);
+    const int status_bar_height = GUI_STATUS_BAR_HEIGHT;
+    const int padding = 3;
+#ifdef CONFIG_CROWPANEL_ADVANCED_P4
+    const int textbox_height = GUI_CONTROL_H - 4;
+#else
+    const int textbox_height = 28;
+#endif
+    bool show_back_btn = false;
+    int back_button_height = 0;
+#if defined(CONFIG_USE_TOUCHSCREEN) && GUI_LEGACY_TOUCH_BAR
+    if (GUI_LEGACY_TOUCH_BAR &&
+        ((LV_HOR_RES > MIN_SCREEN_SIZE && LV_VER_RES > MIN_SCREEN_SIZE) ||
+         (LV_HOR_RES == 320 && LV_VER_RES == 170))) {
+        show_back_btn = true;
+        back_button_height = BUTTON_SIZE + BUTTON_PADDING * 2;
+    }
+#endif
+    bool show_input_bar = false;
+#if defined(CONFIG_USE_HW_KB) || defined(CONFIG_USE_TOUCHSCREEN) || defined(CONFIG_USE_JOYSTICK)
+    show_input_bar = true;
+#endif
+    int input_area_height = 0;
+    if (show_back_btn && show_input_bar) {
+        input_area_height = (back_button_height > (textbox_height + padding))
+                                ? back_button_height
+                                : (textbox_height + padding);
+    } else if (show_back_btn) {
+        input_area_height = back_button_height;
+    } else if (show_input_bar) {
+        input_area_height = textbox_height + padding;
+    }
+    int textarea_height = LV_VER_RES - status_bar_height - GUI_HOME_SAFE_H - input_area_height;
+    if (textarea_height < 20) textarea_height = 20;
+
+    if (terminal_scroller && lv_obj_is_valid(terminal_scroller)) {
+        lv_obj_set_pos(terminal_scroller, 0, status_bar_height);
+        lv_obj_set_size(terminal_scroller, LV_HOR_RES, textarea_height);
+    }
+    if (back_btn && lv_obj_is_valid(back_btn)) {
+        lv_obj_set_size(back_btn, BUTTON_SIZE, BUTTON_SIZE);
+        lv_obj_align(back_btn, LV_ALIGN_BOTTOM_LEFT, BUTTON_PADDING, -BUTTON_PADDING);
+    }
+    if (input_label && lv_obj_is_valid(input_label)) {
+        int textbox_width = LV_HOR_RES - 2 * padding;
+        if (show_back_btn) textbox_width -= BUTTON_SIZE + 2 * BUTTON_PADDING;
+        if (textbox_width < 40) textbox_width = 40;
+        lv_obj_set_size(input_label, textbox_width, textbox_height);
+        lv_obj_align(input_label, LV_ALIGN_BOTTOM_RIGHT, -padding,
+                     -(GUI_HOME_SAFE_H + padding));
+    }
+    lv_obj_update_layout(terminal_view.root);
+    cached_layout_width = -1;
+    recalc_layout_if_needed();
+    if (terminal_canvas && lv_obj_is_valid(terminal_canvas)) {
+        lv_obj_invalidate(terminal_canvas);
+    }
+}
 static void terminal_retry_cleanup_cb(lv_timer_t *timer) {
     if (!retry_cleanup_flag) {
         lvgl_timer_del_safe(&terminal_cleanup_retry_timer);
@@ -1319,6 +1384,7 @@ View terminal_view = {
   .root = NULL,
   .create = terminal_view_create,
   .destroy = terminal_view_destroy,
+  .relayout = terminal_view_relayout,
   .input_callback = terminal_view_hardwareinput_callback,
   .name = "TerminalView",
   .get_hardwareinput_callback = terminal_view_get_hardwareinput_callback

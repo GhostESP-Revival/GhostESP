@@ -756,8 +756,10 @@ static void layout_stats(void) {
         gap     = 4;
         row_start = (LV_VER_RES * 48) / 100;
         row_step = 15;
-        key_x = (LV_HOR_RES / 2) - gap / 2 - key_w;
-        value_x = (LV_HOR_RES / 2) + (gap + 1) / 2;
+        int total_w = key_w + gap + value_w;
+        key_x = (LV_HOR_RES - total_w) / 2;
+        if (key_x < 0) key_x = 0;
+        value_x = key_x + key_w + gap;
     } else {
         int panel_x = split + 12;
         int panel_w = LV_HOR_RES - split - 20;
@@ -1311,6 +1313,14 @@ static void ghostchi_input_handler(InputEvent *event) {
                 }
                 gx = lv_obj_get_x(s_ghost);
                 gy = lv_obj_get_y(s_ghost);
+                if (s_ghost && lv_obj_is_valid(s_ghost)) {
+                    /* s_ghost is parented to s_content, which sits below the
+                     * status bar; compare against absolute screen coords. */
+                    lv_area_t ghost_area;
+                    lv_obj_get_coords(s_ghost, &ghost_area);
+                    gx = ghost_area.x1;
+                    gy = ghost_area.y1;
+                }
                 if (data->point.x >= (gx - 10) && data->point.x <= (gx + GHOST_W + 10) &&
                     data->point.y >= (gy - 10) && data->point.y <= (gy + GHOST_H + 10)) {
                     handle_select();

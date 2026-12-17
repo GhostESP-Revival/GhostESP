@@ -32,6 +32,7 @@
 #include "gui/design_tokens.h"
 #include "gui/gui_anim.h"
 #include "gui/toast.h"
+#include "gui/progress_bar_view.h"
 #include "managers/views/error_popup.h"
 #include "managers/views/main_menu_screen.h"
 #include "suppress_noisy_logs.h"
@@ -562,6 +563,13 @@ static TaskHandle_t s_auto_flip_task_handle = NULL;
 static int s_c5_joystick_logical_index[5] = {0, 1, 2, 3, 4};
 static int dm_transform_c5_joystick_index(int physical_index, bool pressed);
 #endif
+/* True during Auto Flip's explicit relayout pass (or its guarded legacy
+ * fallback). Views consult display_manager_is_orientation_relayout() so a
+ * rotation rebuild is not mistaken for a fresh navigation entry. */
+static volatile bool s_orientation_relayout_active = false;
+/* Incremented on every display_manager_add_status_bar() call so Auto Flip can
+ * tell whether the rebuilt view set its own status-bar title. */
+static uint32_t s_status_bar_update_seq = 0;
 /* Avoid redrawing a static status bar. Repeating the same update is expensive
  * on the CrowPanel's PSRAM scanout framebuffer. */
 static bool status_snapshot_valid = false;
@@ -720,7 +728,7 @@ static void kb_repeat_stop(void) {
 static void kb_repeat_cancel_for_view_switch(void) {
     kb_repeat_stop();
     if (!input_queue) return;
-    InputEvent ev;
+    InputEvent ev = {0};
     InputEvent kept[32];
     int n = 0;
     int guard = 0;
@@ -1227,7 +1235,9 @@ static bool get_battery_info(uint8_t *percentage, bool *is_charging) {
         return result;
     }
 
-    // Cache for non-fuel-gauge configurations to avoid I2C access in low mode
+#ifndef CONFIG_USE_ESPRESSIF_MAX17048
+    // Legacy hardware-backed getters avoid fresh I2C access in low mode.
+    // The component backend below is already a nonblocking snapshot reader.
     static uint8_t last_pct_cache = 0;
     static bool last_chg_cache = false;
     static bool last_valid_cache = false;
@@ -1249,8 +1259,19 @@ static bool get_battery_info(uint8_t *percentage, bool *is_charging) {
         }
         return false;
     }
+#endif
 
 #ifdef CONFIG_HAS_FUEL_GAUGE
+#ifdef CONFIG_USE_ESPRESSIF_MAX17048
+    /* The component backend polls in its own task. UI callbacks only copy a
+     * snapshot and never wait for I2C or write battery state to NVS. */
+    fuel_gauge_data_t fg;
+    if (fuel_gauge_manager_get_data(&fg)) {
+        g_cached_batt_percent = fg.percentage;
+        g_cached_batt_charging = fg.is_charging;
+        g_cached_batt_valid = true;
+    }
+#else
     // Lazy poll on UI thread with rate limiting (every 5s)
     static int64_t last_poll_time = 0;
     int64_t now = esp_timer_get_time() / 1000;
@@ -1263,6 +1284,7 @@ static bool get_battery_info(uint8_t *percentage, bool *is_charging) {
             last_poll_time = now;
         }
     }
+#endif
 
     if (g_cached_batt_valid) {
         *percentage = g_cached_batt_percent;
@@ -1318,6 +1340,10 @@ static bool get_battery_info(uint8_t *percentage, bool *is_charging) {
 
 void display_manager_set_low_i2c_mode(bool on) {
     g_low_i2c_mode = on;
+}
+
+bool display_manager_is_low_i2c_mode(void) {
+    return g_low_i2c_mode;
 }
 
 static void slide_set_x(void *var, int32_t v) {
@@ -1796,7 +1822,12 @@ const char *display_manager_get_status_title(void) {
   return "";
 }
 
+bool display_manager_is_orientation_relayout(void) {
+  return s_orientation_relayout_active;
+}
+
 void display_manager_add_status_bar(const char *CurrentMenuName) {
+    s_status_bar_update_seq++;
     const char *label_text = CurrentMenuName ? CurrentMenuName : "";
     uint8_t theme = settings_get_menu_theme(&G_Settings);
     lv_color_t status_bg_color = lv_color_hex(theme_palette_get_surface_alt(theme));
@@ -2808,18 +2839,21 @@ ESP_LOGI(TAG, "T-Deck trackball ISRs registered");
     ESP_LOGI(TAG, "After LVGL task creation, free internal RAM: %d bytes", 
              (int)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
-    // Allocate hardware input task stack from PSRAM
-    hardware_input_task_stack = heap_caps_malloc(4096 * sizeof(StackType_t), MALLOC_CAP_SPIRAM);
+    // Keep the hardware input task stack in internal RAM. On C5 the task
+    // stores its context on this stack while other tasks briefly disable the
+    // cache that maps PSRAM (IR/RMT, flash/NVS); a PSRAM stack faults in those
+    // windows. FreeRTOS heap allocations are already internal for this reason.
+    hardware_input_task_stack = heap_caps_malloc(4096 * sizeof(StackType_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     hardware_input_task_buffer = malloc(sizeof(StaticTask_t));
     if (hardware_input_task_stack && hardware_input_task_buffer) {
         hardware_input_task_handle = xTaskCreateStatic(
             hardware_input_task, "RawInput", 4096,
             NULL, HARDWARE_INPUT_TASK_PRIORITY,
             hardware_input_task_stack, hardware_input_task_buffer);
-        ESP_LOGI(TAG, "Hardware input task stack allocated from PSRAM: %d bytes", (int)(4096 * sizeof(StackType_t)));
+        ESP_LOGI(TAG, "Hardware input task stack allocated from internal RAM: %d bytes", (int)(4096 * sizeof(StackType_t)));
         input_task_handle = hardware_input_task_handle;
     } else {
-        ESP_LOGE(TAG, "Failed to allocate hardware input task stack from PSRAM, falling back to internal");
+        ESP_LOGE(TAG, "Failed to allocate hardware input task stack from internal RAM, creating default task");
         if (hardware_input_task_stack) free(hardware_input_task_stack);
         if (hardware_input_task_buffer) free(hardware_input_task_buffer);
         hardware_input_task_stack = NULL;
@@ -2846,7 +2880,7 @@ bool display_manager_register_view(View *view) {
 
 static lv_obj_t *dm_pressed_obj = NULL;
 
-#if GUI_LARGE_TOUCH_UI
+#if GUI_TOUCH_GESTURE_UI
 static lv_obj_t *s_p4_home_indicator;
 static lv_obj_t *s_p4_back_indicator;
 static bool s_p4_home_gesture;
@@ -3108,11 +3142,12 @@ static void dm_p4_control_center_timeout_cb(lv_event_t *event) {
 static lv_obj_t *dm_p4_control_center_button(lv_obj_t *parent, const char *title,
                                               const char *subtitle, lv_coord_t x,
                                               lv_coord_t y, lv_coord_t w,
+                                              lv_coord_t h,
                                               lv_event_cb_t callback) {
     lv_obj_t *button = lv_btn_create(parent);
     if (!button) return NULL;
     gui_apply_pressed_style(button);
-    lv_obj_set_size(button, w, 74);
+    lv_obj_set_size(button, w, h);
     lv_obj_set_pos(button, x, y);
     lv_obj_set_style_bg_color(button,
                               lv_color_hex(theme_palette_get_surface_alt(
@@ -3254,7 +3289,7 @@ static void dm_p4_control_center_lock_cb(lv_event_t *event) {
 }
 
 static void dm_p4_control_center_create(void) {
-    if (s_p4_control_center_active || LV_HOR_RES < 600 || LV_VER_RES < 400) return;
+    if (s_p4_control_center_active) return;
 
     uint8_t theme = settings_get_menu_theme(&G_Settings);
     lv_color_t bg = lv_color_hex(theme_palette_get_background(theme));
@@ -3272,7 +3307,10 @@ static void dm_p4_control_center_create(void) {
 
     lv_coord_t panel_w = LV_HOR_RES - 32;
     if (panel_w > 760) panel_w = 760;
-    lv_coord_t panel_h = 344;
+    /* C5 portrait/landscape panels are narrower and shorter than the large
+     * panels this overlay was built for; use a compact 2x2 layout there. */
+    bool compact = (panel_w < 520) || (LV_VER_RES < 360);
+    lv_coord_t panel_h = compact ? 268 : 344;
     if (panel_h > LV_VER_RES - 24) panel_h = LV_VER_RES - 24;
     s_p4_control_center = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(s_p4_control_center);
@@ -3296,11 +3334,30 @@ static void dm_p4_control_center_create(void) {
     lv_obj_set_style_bg_opa(handle, LV_OPA_70, 0);
     lv_obj_set_style_radius(handle, LV_RADIUS_CIRCLE, 0);
 
-    lv_coord_t card_gap = 10;
-    lv_coord_t card_w = (panel_w - 48 - card_gap * 3) / 4;
+    lv_coord_t margin = compact ? 16 : 24;
+    lv_coord_t card_gap = compact ? 8 : 10;
+    lv_coord_t card_h = compact ? 56 : 74;
+    lv_coord_t card_w;
+    lv_coord_t card_x[4];
+    lv_coord_t card_y[4];
+    if (compact) {
+        card_w = (panel_w - margin * 2 - card_gap) / 2;
+        lv_coord_t col2 = margin + card_w + card_gap;
+        lv_coord_t row2 = 14 + card_h + card_gap;
+        card_x[0] = margin; card_y[0] = 14;
+        card_x[1] = col2;   card_y[1] = 14;
+        card_x[2] = margin; card_y[2] = row2;
+        card_x[3] = col2;   card_y[3] = row2;
+    } else {
+        card_w = (panel_w - 48 - card_gap * 3) / 4;
+        card_x[0] = 24; card_y[0] = 28;
+        card_x[1] = 24 + card_w + card_gap; card_y[1] = 28;
+        card_x[2] = 24 + (card_w + card_gap) * 2; card_y[2] = 28;
+        card_x[3] = 24 + (card_w + card_gap) * 3; card_y[3] = 28;
+    }
     s_p4_control_center_wifi = dm_p4_control_center_button(
-        s_p4_control_center, "Wi-Fi", "GhostNet AP", 24, 28, card_w,
-        dm_p4_control_center_wifi_cb);
+        s_p4_control_center, "Wi-Fi", "GhostNet AP",
+        card_x[0], card_y[0], card_w, card_h, dm_p4_control_center_wifi_cb);
     dm_p4_control_center_update_wifi();
     dm_p4_control_center_button(s_p4_control_center, "BLE",
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
@@ -3308,25 +3365,31 @@ static void dm_p4_control_center_create(void) {
 #else
                                 "ESP32-S3",
 #endif
-                                24 + card_w + card_gap, 28, card_w, NULL);
+                                card_x[1], card_y[1], card_w, card_h, NULL);
     dm_p4_control_center_button(s_p4_control_center, "Storage", "SD card",
-                                24 + (card_w + card_gap) * 2, 28, card_w, NULL);
+                                card_x[2], card_y[2], card_w, card_h, NULL);
     s_p4_control_center_timeout = dm_p4_control_center_button(
-        s_p4_control_center, "Timeout", "Screen", 24 + (card_w + card_gap) * 3,
-        28, card_w, dm_p4_control_center_timeout_cb);
+        s_p4_control_center, "Timeout", "Screen",
+        card_x[3], card_y[3], card_w, card_h, dm_p4_control_center_timeout_cb);
     dm_p4_control_center_update_timeout();
 
+    lv_coord_t label_x = compact ? margin : 24;
+    lv_coord_t label_y = compact ? 146 : 142;
+    lv_coord_t track_x = compact ? 104 : 160;
+    lv_coord_t track_y = compact ? 150 : 146;
+    lv_coord_t track_w = compact ? (panel_w - track_x - margin)
+                                 : (panel_w - 208);
     lv_obj_t *brightness_label = lv_label_create(s_p4_control_center);
     lv_label_set_text(brightness_label, "Brightness");
     lv_obj_set_style_text_font(brightness_label, gui_font_body(), 0);
     lv_obj_set_style_text_color(brightness_label, text, 0);
-    lv_obj_align(brightness_label, LV_ALIGN_TOP_LEFT, 24, 142);
+    lv_obj_align(brightness_label, LV_ALIGN_TOP_LEFT, label_x, label_y);
 
     s_p4_control_center_brightness = lv_obj_create(s_p4_control_center);
     lv_obj_remove_style_all(s_p4_control_center_brightness);
-    lv_obj_set_width(s_p4_control_center_brightness, panel_w - 208);
+    lv_obj_set_width(s_p4_control_center_brightness, track_w);
     lv_obj_set_height(s_p4_control_center_brightness, 18);
-    lv_obj_align(s_p4_control_center_brightness, LV_ALIGN_TOP_LEFT, 160, 146);
+    lv_obj_align(s_p4_control_center_brightness, LV_ALIGN_TOP_LEFT, track_x, track_y);
     lv_obj_set_style_bg_color(s_p4_control_center_brightness,
                               lv_color_hex(theme_palette_get_surface_alt(theme)), 0);
     lv_obj_set_style_bg_opa(s_p4_control_center_brightness, LV_OPA_COVER, 0);
@@ -3355,13 +3418,15 @@ static void dm_p4_control_center_create(void) {
     s_p4_control_center_brightness_value = settings_get_max_screen_brightness(&G_Settings);
     dm_p4_control_center_set_brightness_visual(s_p4_control_center_brightness_value);
 
-    lv_coord_t action_w = (panel_w - 60) / 2;
+    lv_coord_t action_w = compact ? card_w : (panel_w - 60) / 2;
+    lv_coord_t action_y = compact ? 182 : 216;
+    lv_coord_t lock_x = compact ? (margin + card_w + card_gap) : (36 + action_w);
     s_p4_control_center_home = dm_p4_control_center_button(
-        s_p4_control_center, "Home", "Return to apps", 24, 216,
-        action_w, dm_p4_control_center_home_cb);
+        s_p4_control_center, "Home", "Return to apps", margin, action_y,
+        action_w, card_h, dm_p4_control_center_home_cb);
     s_p4_control_center_lock = dm_p4_control_center_button(
-        s_p4_control_center, "Lock", "Lock screen", 36 + action_w, 216,
-        action_w, dm_p4_control_center_lock_cb);
+        s_p4_control_center, "Lock", "Lock screen", lock_x, action_y,
+        action_w, card_h, dm_p4_control_center_lock_cb);
     s_p4_control_center_active = true;
     s_p4_control_center_closing = false;
 
@@ -3437,8 +3502,6 @@ static bool dm_p4_control_center_handle_input(const InputEvent *event) {
         }
         return true;
     }
-    if (LV_HOR_RES < 600 || LV_VER_RES < 400) return false;
-
     /* A raw top-edge pull has already captured this touch.  Some views also
      * forward held samples; consume them without replacing the original
      * top-edge start coordinate. */
@@ -3578,7 +3641,7 @@ static void dm_p4_back_indicator_commit(void) {
 }
 #endif
 
-#if !GUI_LARGE_TOUCH_UI
+#if !GUI_TOUCH_GESTURE_UI
 static bool dm_p4_control_center_handle_input(const InputEvent *event) {
     (void)event;
     return false;
@@ -3639,7 +3702,7 @@ void display_manager_render_view(View *view) {
 #ifdef CONFIG_CROWPANEL_ADVANCED_P4
     dm_p4_animate_view_in(view->root);
 #endif
-#if GUI_LARGE_TOUCH_UI
+#if GUI_TOUCH_GESTURE_UI
     dm_p4_ensure_home_indicator();
 #endif
     xSemaphoreGive(dm.mutex);
@@ -3749,12 +3812,32 @@ static int dm_auto_flip_classify(float ax, float ay, float az,
 
 static void dm_auto_flip_request_rotation(lv_disp_rot_t rotation);
 
-static void dm_auto_flip_delete_status_bar(char *title, size_t title_size) {
+typedef struct {
+  char title[80];
+  bool had_bar;
+  bool hidden;
+  bool raised;
+  bool clock_cycle_active;
+  int64_t clock_phase_start_us;
+  uint32_t status_seq_before;
+} dm_status_bar_snapshot_t;
+
+static void dm_auto_flip_snapshot_and_delete_status_bar(dm_status_bar_snapshot_t *snap) {
+  if (!snap) return;
+  memset(snap, 0, sizeof(*snap));
+  snap->status_seq_before = s_status_bar_update_seq;
   const char *current_title = display_manager_get_status_title();
-  if (title && title_size > 0) {
-    strncpy(title, current_title ? current_title : "", title_size - 1);
-    title[title_size - 1] = '\0';
+  if (current_title) {
+    strncpy(snap->title, current_title, sizeof(snap->title) - 1);
+    snap->title[sizeof(snap->title) - 1] = '\0';
   }
+  snap->had_bar = (status_bar && lv_obj_is_valid(status_bar));
+  if (snap->had_bar) {
+    snap->hidden = lv_obj_has_flag(status_bar, LV_OBJ_FLAG_HIDDEN);
+    snap->raised = (lv_obj_get_parent(status_bar) == lv_layer_top());
+  }
+  snap->clock_cycle_active = s_clock_cycle_active;
+  snap->clock_phase_start_us = s_clock_phase_start_us;
 
   lv_obj_t *old_bar = status_bar;
   status_bar = NULL;
@@ -3765,7 +3848,76 @@ static void dm_auto_flip_delete_status_bar(char *title, size_t title_size) {
   sd_label = NULL;
   battery_label = NULL;
   level_label = NULL;
+  status_clock_label = NULL;
+  s_clock_cycle_active = false;
   if (old_bar) lvgl_obj_del_safe(&old_bar);
+}
+
+static void dm_auto_flip_restore_status_bar(const dm_status_bar_snapshot_t *snap) {
+  if (!snap) return;
+  bool view_set_title = (s_status_bar_update_seq != snap->status_seq_before);
+  bool have_bar = status_bar && lv_obj_is_valid(status_bar);
+  if ((snap->had_bar || snap->title[0] != '\0') && (!have_bar || !view_set_title)) {
+    display_manager_add_status_bar(snap->title);
+    have_bar = status_bar && lv_obj_is_valid(status_bar);
+  }
+  if (have_bar) {
+    if (snap->hidden) display_manager_set_status_bar_hidden(true);
+    else display_manager_set_status_bar_hidden(false);
+    if (snap->raised) display_manager_raise_status_bar();
+  }
+  s_clock_cycle_active = snap->clock_cycle_active;
+  s_clock_phase_start_us = snap->clock_phase_start_us;
+}
+
+static void dm_relayout_current_view(View *view) {
+  if (!view) return;
+  if (xSemaphoreTake(dm.mutex, pdMS_TO_TICKS(MUTEX_TIMEOUT_MS)) != pdTRUE) {
+    ESP_LOGE(TAG, "Failed to acquire mutex for orientation relayout");
+    return;
+  }
+  kb_repeat_cancel_for_view_switch();
+  if (dm.current_view && dm.current_view->root) {
+    dm_clear_pressed_state(dm.current_view->root);
+  }
+  display_manager_cancel_pending_scroll();
+  s_orientation_relayout_active = true;
+#if GUI_TOUCH_GESTURE_UI
+  /* Auto Flip can rotate while a gesture overlay is up; the overlay geometry
+   * is built for the old orientation, so dismiss it and clear in-flight
+   * gesture state before rebuilding the view. */
+  dm_p4_control_center_delete();
+  dm_p4_back_indicator_cancel();
+  s_p4_home_gesture = false;
+  s_p4_back_gesture = false;
+  s_p4_control_center_gesture = false;
+#endif
+  if (view->relayout) {
+    view->relayout();
+  } else if (dm.current_view && dm.current_view->root) {
+    if (view->destroy) view->destroy();
+    if (view->get_hardwareinput_callback) {
+      view->get_hardwareinput_callback((void **)&view->input_callback);
+    }
+    view->create();
+    if (view->root) lv_obj_set_style_opa(view->root, LV_OPA_COVER, 0);
+    if (status_bar) lv_obj_set_style_opa(status_bar, LV_OPA_COVER, 0);
+  } else {
+    if (view->get_hardwareinput_callback) {
+      view->get_hardwareinput_callback((void **)&view->input_callback);
+    }
+    view->create();
+    if (view->root) lv_obj_set_style_opa(view->root, LV_OPA_COVER, 0);
+    if (status_bar) lv_obj_set_style_opa(status_bar, LV_OPA_COVER, 0);
+  }
+#ifdef CONFIG_CROWPANEL_ADVANCED_P4
+  if (view->root && lv_obj_is_valid(view->root)) dm_p4_animate_view_in(view->root);
+#endif
+#if GUI_TOUCH_GESTURE_UI
+  dm_p4_ensure_home_indicator();
+#endif
+  s_orientation_relayout_active = false;
+  xSemaphoreGive(dm.mutex);
 }
 
 static void dm_auto_flip_apply_rotation(lv_disp_rot_t rotation, uint32_t generation) {
@@ -3788,16 +3940,29 @@ static void dm_auto_flip_apply_rotation(lv_disp_rot_t rotation, uint32_t generat
     return;
   }
 
-  char status_title[48];
-  dm_auto_flip_delete_status_bar(status_title, sizeof(status_title));
+  View *current_view = dm.current_view;
+  if (current_view && current_view->rotation_busy && current_view->rotation_busy()) {
+    /* Defer high-risk views until their capture/script/download finishes. The
+     * sensor task retries while candidate != requested. */
+    s_auto_flip_requested_rotation = s_auto_flip_rotation;
+    return;
+  }
+
+  dm_status_bar_snapshot_t status_snap;
+  dm_auto_flip_snapshot_and_delete_status_bar(&status_snap);
   lv_disp_set_rotation(display, rotation);
   s_auto_flip_rotation = rotation;
 
-  /* Views calculate dimensions from LV_HOR_RES/LV_VER_RES during create(), so
-   * recreate the current view without changing router history. */
-  View *current_view = dm.current_view;
-  if (current_view) display_manager_render_view(current_view);
-  if (status_title[0] != '\0') display_manager_add_status_bar(status_title);
+  /* Top-layer overlays are not children of the view root; dismiss/relayout
+   * them explicitly so they use the new orientation geometry. */
+  toast_on_orientation_changed();
+  error_popup_destroy();
+  crash_reporter_on_orientation_changed();
+  progress_bar_view_on_orientation_changed();
+
+  if (current_view) dm_relayout_current_view(current_view);
+  dm_auto_flip_restore_status_bar(&status_snap);
+  display_manager_update_status_bar_color();
   lv_obj_invalidate(lv_scr_act());
   ESP_LOGI(TAG, "C5 Auto Flip: %s", dm_auto_flip_rotation_name(rotation));
 }
@@ -3834,6 +3999,7 @@ static void dm_auto_flip_task(void *arg) {
   bool first_sample = true;
   int stable_candidate = -1;
   int stable_samples = 0;
+  TickType_t last_request_tick = 0;
   float filtered_x = 0.0f;
   float filtered_y = 0.0f;
   float filtered_z = 0.0f;
@@ -3845,6 +4011,15 @@ static void dm_auto_flip_task(void *arg) {
       stable_candidate = -1;
       stable_samples = 0;
       s_auto_flip_candidate_rotation = LV_DISP_ROT_NONE;
+      TickType_t now_tick = xTaskGetTickCount();
+      if (!s_lockscreen_overlay_active &&
+          s_auto_flip_rotation != LV_DISP_ROT_NONE &&
+          s_auto_flip_requested_rotation != LV_DISP_ROT_NONE &&
+          (last_request_tick == 0 ||
+           (now_tick - last_request_tick) >= pdMS_TO_TICKS(200))) {
+        last_request_tick = now_tick;
+        dm_auto_flip_request_rotation(LV_DISP_ROT_NONE);
+      }
       vTaskDelay(pdMS_TO_TICKS(250));
       continue;
     }
@@ -3922,7 +4097,13 @@ static void dm_auto_flip_task(void *arg) {
       lv_disp_rot_t rotation = (lv_disp_rot_t)stable_candidate;
       if (rotation != s_auto_flip_candidate_rotation) {
         s_auto_flip_candidate_rotation = rotation;
-        if (!s_lockscreen_overlay_active) dm_auto_flip_request_rotation(rotation);
+      }
+      TickType_t now_tick = xTaskGetTickCount();
+      if (!s_lockscreen_overlay_active && rotation != s_auto_flip_requested_rotation &&
+          (last_request_tick == 0 ||
+           (now_tick - last_request_tick) >= pdMS_TO_TICKS(200))) {
+        last_request_tick = now_tick;
+        dm_auto_flip_request_rotation(rotation);
       }
     }
     vTaskDelay(pdMS_TO_TICKS(50));
@@ -4172,7 +4353,8 @@ void display_manager_clear_lockscreen_overlay(void) {
   s_lockscreen_overlay_active = false;
   s_lockscreen_return_view = NULL;
 #ifdef CONFIG_BANSHEE_LITE_C5
-  if (s_auto_flip_enabled && s_auto_flip_candidate_rotation != s_auto_flip_rotation) {
+  if (s_auto_flip_candidate_rotation != s_auto_flip_rotation &&
+      (s_auto_flip_enabled || s_auto_flip_candidate_rotation == LV_DISP_ROT_NONE)) {
     dm_auto_flip_request_rotation(s_auto_flip_candidate_rotation);
   }
 #endif
@@ -4225,6 +4407,7 @@ static bool touch_move_events_enabled_for_view_name(const char *view_name) {
           strcmp(view_name, "ENV-III") == 0 ||
           strcmp(view_name, "Favorites Manager") == 0 ||
           strcmp(view_name, "Menu Editor") == 0 ||
+          strcmp(view_name, "Hop Channels") == 0 ||
           strcmp(view_name, "Setup Wizard") == 0 ||
           strcmp(view_name, "Lockscreen") == 0);
 }
@@ -4638,7 +4821,7 @@ void hardware_input_task(void *pvParameters) {
   };
   bool touch_active = false;
   bool skip_next_release = false;
-#if GUI_LARGE_TOUCH_UI
+#if GUI_TOUCH_GESTURE_UI
   bool system_edge_touch = false;
 #endif
   int last_touch_x = 0;
@@ -4735,7 +4918,7 @@ void hardware_input_task(void *pvParameters) {
                 vTaskDelay(pdMS_TO_TICKS(20));
               }
               
-              InputEvent event;
+              InputEvent event = {0};
               event.type = INPUT_TYPE_KEYBOARD;
               event.data.key_value = current_char;
               if (xQueueSend(input_queue, &event, pdMS_TO_TICKS(10)) != pdTRUE) {
@@ -4768,7 +4951,7 @@ void hardware_input_task(void *pvParameters) {
               
               ESP_LOGD(TAG, "T-Deck key repeat: '%c'", current_char);
               
-              InputEvent event;
+              InputEvent event = {0};
               event.type = INPUT_TYPE_KEYBOARD;
               event.data.key_value = current_char;
               if (xQueueSend(input_queue, &event, pdMS_TO_TICKS(10)) != pdTRUE) {
@@ -5209,7 +5392,7 @@ void hardware_input_task(void *pvParameters) {
             is_backlight_dimmed = false;
             is_backlight_off = false;
           } else {
-            InputEvent event;
+            InputEvent event = {0};
             event.type = INPUT_TYPE_JOYSTICK;
             event.data.joystick_index = direction;
 #ifdef CONFIG_BANSHEE_LITE_C5
@@ -5229,14 +5412,14 @@ void hardware_input_task(void *pvParameters) {
       }
       
       if (joystick_just_released(&joysticks[1])) {
-        InputEvent event;
+        InputEvent event = {0};
         event.type = INPUT_TYPE_JOYSTICK;
         event.data.joystick_index = 1;
         event.data.joystick_pressed = false;
         xQueueSend(input_queue, &event, pdMS_TO_TICKS(10));
       } else if (joystick_just_pressed(&joysticks[1])) {
         last_touch_time = xTaskGetTickCount();
-        InputEvent event;
+        InputEvent event = {0};
         event.type = INPUT_TYPE_JOYSTICK;
         event.data.joystick_index = 1;
         event.data.joystick_pressed = true;
@@ -5293,7 +5476,7 @@ void hardware_input_task(void *pvParameters) {
           continue;
         }
 #endif
-        InputEvent event;
+        InputEvent event = {0};
         event.type = INPUT_TYPE_JOYSTICK;
         event.data.joystick_index =
 #ifdef CONFIG_CROWPANEL_EPAPER_42
@@ -5337,7 +5520,7 @@ void hardware_input_task(void *pvParameters) {
       uint32_t now_ms = dm_now_ms();
       if ((int32_t)(now_ms - joystick_repeat_next_ms[i]) >= 0) {
         last_touch_time = xTaskGetTickCount();
-        InputEvent event;
+        InputEvent event = {0};
         event.type = INPUT_TYPE_JOYSTICK;
         event.data.joystick_index =
 #ifdef CONFIG_CROWPANEL_EPAPER_42
@@ -5582,14 +5765,13 @@ void hardware_input_task(void *pvParameters) {
       last_touch_time = xTaskGetTickCount();
       last_touch_x = touch_data.point.x;
       last_touch_y = touch_data.point.y;
-#if GUI_LARGE_TOUCH_UI
+#if GUI_TOUCH_GESTURE_UI
       system_edge_touch = touch_data.point.x <= 48 ||
                           touch_data.point.y >= (LV_VER_RES - 48);
       /* Large touch panels use the manual touch queue rather than a registered
        * LVGL indev. Claim top-edge pulls here, before per-view move filtering
        * can discard the trajectory. */
       if (!s_p4_control_center_active && !s_lockscreen_overlay_active &&
-          LV_HOR_RES >= 600 && LV_VER_RES >= 400 &&
           touch_data.point.y <= 24) {
         s_p4_control_center_start = touch_data.point;
         s_p4_control_center_gesture = true;
@@ -5621,7 +5803,7 @@ void hardware_input_task(void *pvParameters) {
       }
       if (!skip_event) {
         touch_active = true;
-        InputEvent event;
+        InputEvent event = {0};
         event.type = INPUT_TYPE_TOUCH;
         event.is_touch_move = false;
         event.data.touch_data.point.x = touch_data.point.x;
@@ -5640,11 +5822,11 @@ void hardware_input_task(void *pvParameters) {
           abs(touch_data.point.y - last_touch_y) >= touch_move_min_delta) {
         last_touch_time = xTaskGetTickCount();
         if (touch_move_events_enabled_for_current_view()
-#if GUI_LARGE_TOUCH_UI
+#if GUI_TOUCH_GESTURE_UI
             || s_p4_control_center_active || system_edge_touch
 #endif
             ) {
-          InputEvent event;
+          InputEvent event = {0};
           event.type = INPUT_TYPE_TOUCH;
           event.is_touch_move = true;
           event.data.touch_data = touch_data;
@@ -5660,7 +5842,7 @@ void hardware_input_task(void *pvParameters) {
     } else if (touch_data.state == LV_INDEV_STATE_REL && touch_active) {
       last_touch_time = xTaskGetTickCount();
       touch_active = false;
-#if GUI_LARGE_TOUCH_UI
+#if GUI_TOUCH_GESTURE_UI
       if (s_p4_control_center_gesture) {
         bool opened = (last_touch_y - s_p4_control_center_start.y) >= 80 &&
                       abs(last_touch_x - s_p4_control_center_start.x) <= 360;
@@ -5678,7 +5860,7 @@ void hardware_input_task(void *pvParameters) {
       if (skip_next_release) {
         skip_next_release = false; // eat the release that paired with the swallowed wake press
       } else {
-        InputEvent event;
+        InputEvent event = {0};
         event.type = INPUT_TYPE_TOUCH;
         event.is_touch_move = false;
         event.data.touch_data = touch_data;
@@ -5745,7 +5927,7 @@ void hardware_input_task(void *pvParameters) {
 
 static bool dm_update_manual_touch_pressed_state(InputEvent *ev) {
     if (ev->type != INPUT_TYPE_TOUCH) return false;
-#if GUI_LARGE_TOUCH_UI
+#if GUI_TOUCH_GESTURE_UI
     if (ev->is_touch_move) {
         if (s_p4_home_gesture && s_p4_home_indicator) {
             int32_t rise = s_p4_home_start.y - ev->data.touch_data.point.y;
@@ -5777,7 +5959,7 @@ static bool dm_update_manual_touch_pressed_state(InputEvent *ev) {
 #endif
     bool consumed = false;
     if (ev->data.touch_data.state == LV_INDEV_STATE_PRESSED) {
-#if GUI_LARGE_TOUCH_UI
+#if GUI_TOUCH_GESTURE_UI
         s_p4_home_start = ev->data.touch_data.point;
         s_p4_home_gesture = s_p4_home_start.y >= (LV_VER_RES - 48);
         s_p4_back_start = ev->data.touch_data.point;
@@ -5817,7 +5999,7 @@ static bool dm_update_manual_touch_pressed_state(InputEvent *ev) {
             dm_pressed_obj = found;
         }
     } else {
-#if GUI_LARGE_TOUCH_UI
+#if GUI_TOUCH_GESTURE_UI
         if (s_p4_home_gesture) {
             lv_point_t end = ev->data.touch_data.point;
             bool swipe_home = (s_p4_home_start.y - end.y) >= 90 &&
@@ -5841,9 +6023,12 @@ static bool dm_update_manual_touch_pressed_state(InputEvent *ev) {
                 dm.current_view != &splash_view && dm.current_view != &main_menu_view) {
                 dm_p4_back_indicator_commit();
                 /* Deliver the exact same event as physical joystick-left.
-                 * The active view decides what left means. */
+                 * The active view decides what left means. On C5 mark the
+                 * synthesized event so Options can tell a system back swipe
+                 * apart from the physical left key changing a value. */
                 InputEvent left = {
                     .type = INPUT_TYPE_JOYSTICK,
+                    .is_touch_move = true,
                     .data.joystick_index = 0,
                     .data.joystick_pressed = true,
                 };
@@ -5978,7 +6163,7 @@ void processEvent() {  // do not process events until the display manager is up
   const int max_events = 16;
 #endif
   int processed = 0;
-  InputEvent event;
+  InputEvent event = {0};
 
   while (processed < max_events && xQueueReceive(input_queue, &event, 0) == pdTRUE) {
     if (event.type == INPUT_TYPE_TOUCH && event.is_touch_move) {

@@ -376,6 +376,25 @@ void toast_cancel_all(void) {
     toast_dismiss();
 }
 
+void toast_on_orientation_changed(void) {
+    if (s_timer) {
+        lv_timer_del(s_timer);
+        s_timer = NULL;
+    }
+    if (s_container && lv_obj_is_valid(s_container)) {
+        lv_anim_del(s_container, NULL);
+        lv_obj_del(s_container);
+    }
+    s_container = NULL;
+    s_accent_bar = NULL;
+    s_inner = NULL;
+    s_icon = NULL;
+    s_label = NULL;
+    q_clear();
+    s_showing = false;
+    s_current_duration_ms = 0;
+}
+
 bool toast_is_visible(void) {
     return s_showing;
 }

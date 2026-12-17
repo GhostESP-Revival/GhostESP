@@ -29,6 +29,7 @@ struct popup_t {
 	lv_obj_t *btn_container;
 	int width;
 	int height;
+	int btn_offset;
 };
 
 struct popup_confirm_t {
@@ -297,10 +298,9 @@ lv_obj_t *popup_add_button(popup_t *p, const char *label, lv_event_cb_t event_cb
 	lv_obj_set_style_text_color(lbl, popup_get_accent_color(), 0);
 	lv_obj_center(lbl);
 
-	// position buttons horizontally
-	static int btn_offset = 0;
-	lv_obj_align(btn, LV_ALIGN_LEFT_MID, 8 + btn_offset, 0);
-	btn_offset += btn_w + 8;
+	// position buttons horizontally within this popup instance
+	lv_obj_align(btn, LV_ALIGN_LEFT_MID, 8 + p->btn_offset, 0);
+	p->btn_offset += btn_w + 8;
 
 	return btn;
 }

@@ -627,10 +627,15 @@ static void get_packet_monitor_callback(void **callback) {
     if (callback) *callback = packet_monitor_view.input_callback;
 }
 
+static bool packet_monitor_rotation_busy(void) {
+    return s_monitor_active || s_chart != NULL || s_root != NULL;
+}
+
 View packet_monitor_view = {
     .root = NULL,
     .create = packet_monitor_create,
     .destroy = packet_monitor_destroy,
+    .rotation_busy = packet_monitor_rotation_busy,
     .name = "Packet Visualizer",
     .get_hardwareinput_callback = get_packet_monitor_callback,
     .input_callback = packet_monitor_input,

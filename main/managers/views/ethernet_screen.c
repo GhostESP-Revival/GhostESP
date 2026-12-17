@@ -1428,13 +1428,15 @@ static bool handle_detail_touch(detail_view_t *dv, const lv_indev_data_t *data) 
     int dx = data->point.x - s_touch_start.x;
     int dy = data->point.y - s_touch_start.y;
     int thr_y = LV_VER_RES / 20;
+    int thr_x = LV_HOR_RES / 20;
     if (thr_y < 6) thr_y = 6;
+    if (thr_x < 6) thr_x = 6;
 
     if (abs(dy) > thr_y) {
         lv_obj_scroll_by_bounded(list, 0, dy, LV_ANIM_OFF);
         return true;
     }
-    if (abs(dx) > thr_y || !point_in_obj(list, &data->point)) return true;
+    if (abs(dx) > thr_x || !point_in_obj(list, &data->point)) return true;
 
     uint32_t child_cnt = lv_obj_get_child_cnt(list);
     for (uint32_t i = 0; i < child_cnt; i++) {
@@ -1785,10 +1787,17 @@ void ethernet_screen_destroy(void) {
 // View struct definition
 // ============================================================
 
+static bool ethernet_screen_rotation_busy(void) {
+    return s_scan_running || s_fp_active || s_poison.running ||
+           s_poll_timer != NULL || s_result_dv != NULL || s_action_ov != NULL ||
+           s_poison_content_list != NULL;
+}
+
 View ethernet_screen_view = {
     .root                       = NULL,
     .create                     = ethernet_screen_create,
     .destroy                    = ethernet_screen_destroy,
+    .rotation_busy              = ethernet_screen_rotation_busy,
     .name                       = "Ethernet",
     .get_hardwareinput_callback = get_ethernet_screen_cb,
     .input_callback             = ethernet_screen_input_cb,
