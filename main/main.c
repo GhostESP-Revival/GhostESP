@@ -31,6 +31,8 @@
 #include "core/esp_comm_manager.h"
 #include "core/ghostlink_bench.h"
 #include "managers/status_display_manager.h"
+#include "managers/ghostcam_manager.h"
+#include "nvs_flash.h"
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
 #include "esp_hosted.h"
 #include "managers/p4_slave_ota_manager.h"
@@ -637,10 +639,7 @@ static void ota_background_check_task(void *arg) {
 }
 #endif
 
-static void deferred_sd_init_task(void *arg) {
-    // Short initial delay: the splash holds the screen during boot work, so we
-    // only need enough time for splash_create to render the progress bar.
-    vTaskDelay(pdMS_TO_TICKS(200));
+static void boot_sd_init(void) {
 #if defined(CONFIG_HAS_LORA) && (defined(CONFIG_CROWPANEL_ADVANCE_RGB_LCD) || \
                                 defined(CONFIG_CROWPANEL_ADVANCE_SMALL_SPI_LCD))
     // CrowPanel Advance wireless-module mode owns a SPI host/function-mux
@@ -652,23 +651,26 @@ static void deferred_sd_init_task(void *arg) {
     boot_status_set_progress(100.0f, "LoRa wireless module mode");
     boot_status_signal_completion();
 #endif
-    vTaskDelete(NULL);
     return;
 #endif
-    ESP_LOGI(TAG, "Deferred SD Card init starting");
 
 #ifdef CONFIG_WITH_SCREEN
     boot_status_set_progress(-1.0f, "Mounting SD card...");
 #endif
-    esp_err_t sd_init_ret = ESP_OK;
-    MEASURE_INIT_RAM("SD Card init", sd_init_ret = sd_card_init());
+    // Keep one GhostCam mount across directory setup, state and crash recovery.
+    bool suspended = false;
+    esp_err_t sd_init_ret;
+    if (ghostcam_manager_is_supported()) {
+        MEASURE_INIT_RAM("SD Card init", sd_init_ret = sd_card_jit_begin(&suspended, true) ? ESP_OK : ESP_FAIL);
+    } else {
+        MEASURE_INIT_RAM("SD Card init", sd_init_ret = sd_card_init());
+    }
     if (sd_init_ret != ESP_OK) {
-        ESP_LOGW(TAG, "Deferred SD Card init failed, skipping coredump autosave");
+        ESP_LOGW(TAG, "SD Card init failed, skipping coredump autosave");
 #ifdef CONFIG_WITH_SCREEN
         boot_status_set_progress(100.0f, "SD unavailable");
         boot_status_signal_completion();
 #endif
-        vTaskDelete(NULL);
         return;
     }
 
@@ -712,6 +714,14 @@ static void deferred_sd_init_task(void *arg) {
 #endif
     splash_boot_step_done(BOOT_DONE_SD_ASSET);
 #endif
+    if (ghostcam_manager_is_supported()) sd_card_jit_end(suspended);
+}
+
+static void deferred_sd_init_task(void *arg) {
+    // Give the splash time to render the progress bar.
+    vTaskDelay(pdMS_TO_TICKS(200));
+    ESP_LOGI(TAG, "Deferred SD Card init starting");
+    boot_sd_init();
     vTaskDelete(NULL);
 }
 
@@ -751,10 +761,20 @@ void app_main(void) {
     /* Keep the card deselected before any shared-bus display/touch traffic.
      * Waveshare 7-inch uses CH422G EXIO4 for SDCS; GPIO4 is touch IRQ. */
     gpio_reset_pin(CONFIG_SD_SPI_CS_PIN);
-    gpio_set_direction(CONFIG_SD_SPI_CS_PIN, GPIO_MODE_OUTPUT);
     gpio_set_level(CONFIG_SD_SPI_CS_PIN, 1);
-    ESP_LOGI(TAG, "SD Card CS pin %d set HIGH", CONFIG_SD_SPI_CS_PIN);
+    gpio_set_direction(CONFIG_SD_SPI_CS_PIN, GPIO_MODE_OUTPUT);
+    ESP_LOGW(TAG, "SD Card CS pin %d set HIGH", CONFIG_SD_SPI_CS_PIN);
 #endif
+
+    // Deselect the card before the LED sets the level of its clock line.
+    if (ghostcam_manager_is_supported()) {
+        esp_err_t ghostcam_ret;
+        MEASURE_INIT_RAM("GhostCam peripherals", ghostcam_ret = ghostcam_manager_init());
+        if (ghostcam_ret != ESP_OK) {
+            ESP_LOGW(TAG, "GhostCam peripheral init failed: %s",
+                     esp_err_to_name(ghostcam_ret));
+        }
+    }
 
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
     /* CoreS3-SE: the HY2.0 grove ports get their 5V from a boost converter
@@ -794,6 +814,14 @@ void app_main(void) {
 
 
     MEASURE_INIT_RAM("Serial Manager", serial_manager_init());
+    // Load the saved pin map before probing. If NVS needs recovery, let the
+    // normal Wi-Fi startup handle it and use the deferred SD path afterwards.
+    bool sd_boot_attempted = false;
+    if (ghostcam_manager_is_supported() && nvs_flash_init() == ESP_OK) {
+        ESP_LOGI(TAG, "GhostCam SD probe before Wi-Fi");
+        boot_sd_init();
+        sd_boot_attempted = true;
+    }
 #if defined(CONFIG_IDF_TARGET_ESP32P4)
     /* Start ESP-Hosted from app_main instead of a C constructor.  IDF 6.1
      * performs P4 sleep-retention startup after C constructors; initializing
@@ -1243,7 +1271,7 @@ void app_main(void) {
     // in splash_screen.c kicks in). The fat stack needed by GAPP inflate is
     // handled by the separate boot_app_discovery_task spawned from inside
     // deferred_sd_init_task.
-    {
+    if (!sd_boot_attempted) {
         // 8K: sd_card_init's SDMMC/SPI locals + coredump autosave + asset pack
         // load are all sequential in this task; 6K overflowed on Cardputer ADV.
         BaseType_t sd_task_rc = xTaskCreate(deferred_sd_init_task, "SD Init", 8192, NULL,

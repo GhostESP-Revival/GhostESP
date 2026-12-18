@@ -778,10 +778,18 @@ void wifi_manager_set_manual_disconnect(bool disconnect) {
     manual_disconnect = disconnect;
 }
 
+/* WIFI_CONNECTED_BIT is only set after DHCP hands the STA an address and is
+ * cleared on disconnect, so it is both a cheaper and quieter connected test
+ * than esp_wifi_sta_get_ap_info() (which logs an IDF warning when the STA is
+ * not associated). */
+bool wifi_manager_is_sta_connected(void) {
+    if (!wifi_event_group) return false;
+    return (xEventGroupGetBits(wifi_event_group) & WIFI_CONNECTED_BIT) != 0;
+}
+
 void wifi_manager_cancel_connect(void) {
     wifi_connect_cancel_requested = true;
-    wifi_ap_record_t ap_info;
-    manual_disconnect = (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK);
+    manual_disconnect = wifi_manager_is_sta_connected();
     wifi_reconnect_reset();
     esp_err_t err = esp_wifi_disconnect();
     if (err != ESP_OK && err != ESP_ERR_WIFI_NOT_STARTED && err != ESP_ERR_WIFI_NOT_CONNECT) {
@@ -1012,6 +1020,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base, int32_t e
 #endif
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_STOP) {
         wifi_driver_started = false;
+        if (wifi_event_group) {
+            xEventGroupClearBits(wifi_event_group, WIFI_CONNECTED_BIT);
+        }
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         wifi_event_sta_disconnected_t* disconnected = (wifi_event_sta_disconnected_t*) event_data;
         
@@ -3920,7 +3931,8 @@ void wifi_manager_connect_wifi(const char *ssid, const char *password) {
                   esp_netif_get_ip_info(wifiSTA, &current_ip) == ESP_OK &&
                   current_ip.ip.addr != 0;
 #endif
-    if (esp_wifi_sta_get_ap_info(&current_ap) == ESP_OK &&
+    if (wifi_manager_is_sta_connected() &&
+        esp_wifi_sta_get_ap_info(&current_ap) == ESP_OK &&
         strncmp((const char *)current_ap.ssid, ssid, sizeof(current_ap.ssid)) == 0
 #if CONFIG_IDF_TARGET_ESP32P4
         && has_ip

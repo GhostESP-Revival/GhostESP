@@ -508,7 +508,12 @@ bool ll_cam_dma_sizes(cam_obj_t *cam)
     if (cam->jpeg_mode) {
         if (cam->psram_mode) {
             cam->dma_buffer_size = cam->recv_size;
-            cam->dma_half_buffer_size = 1024;
+            /* 2 KB nodes keep every descriptor buffer cache-line and GDMA
+             * aligned while cutting the per-frame descriptor table in half.
+             * Three UXGA frame buffers then need ~17 KB of internal DMA RAM
+             * instead of ~34 KB (which can exceed the largest internal block
+             * left after Wi-Fi starts). */
+            cam->dma_half_buffer_size = 2048;
             cam->dma_half_buffer_cnt = cam->dma_buffer_size / cam->dma_half_buffer_size;
             cam->dma_node_buffer_size = cam->dma_half_buffer_size;
         } else {

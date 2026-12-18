@@ -356,14 +356,16 @@ static void sinkhole_download_task(void *pvParam) {
     sinkhole_dl_params_t *params = (sinkhole_dl_params_t *)pvParam;
     char *url = params->url;
     char *filepath = params->filepath;
+    bool display_was_suspended = false;
+    bool jit_mounted = false;
 
     if (!sd_card_manager.is_initialized) {
-        glog("SD card required to download blocklist\n");
-        free(url);
-        free(filepath);
-        free(params);
-        vTaskDelete(NULL);
-        return;
+        if (!sd_card_needs_jit_mount() ||
+            !sd_card_jit_begin(&display_was_suspended, true)) {
+            glog("SD card required to download blocklist\n");
+            goto cleanup;
+        }
+        jit_mounted = true;
     }
 
     #define SINKHOLE_DL_INITIAL_DELAY_MS 3000
@@ -383,11 +385,7 @@ static void sinkhole_download_task(void *pvParam) {
         FILE *f = fopen(filepath, "w");
         if (!f) {
             glog("Failed to create blocklist file\n");
-            free(url);
-            free(filepath);
-            free(params);
-            vTaskDelete(NULL);
-            return;
+            break;
         }
 
         int total_lines = 0, total_bytes = 0;
@@ -412,6 +410,8 @@ static void sinkhole_download_task(void *pvParam) {
         status_display_show_status("Download Fail");
     }
 
+cleanup:
+    if (jit_mounted) sd_card_jit_end(display_was_suspended);
     free(url);
     free(filepath);
     free(params);
@@ -919,7 +919,7 @@ void handle_sinkhole_cmd(int argc, char **argv) {
             glog("Blocklist download requires a PSRAM-enabled device\n");
             return;
         }
-        if (!sd_card_manager.is_initialized) {
+        if (!sd_card_manager.is_initialized && !sd_card_needs_jit_mount()) {
             glog("SD card required for blocklist download\n");
             return;
         }

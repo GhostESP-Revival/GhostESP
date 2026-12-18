@@ -1,5 +1,6 @@
 #include "core/utils.h"
 #include "managers/settings_manager.h"
+#include "managers/wifi_manager.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <esp_heap_caps.h>
@@ -354,8 +355,7 @@ esp_netif_t *get_wifi_sta_netif(void) {
 }
 
 bool is_wifi_sta_connected(void) {
-  wifi_ap_record_t ap_info;
-  return (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK);
+  return wifi_manager_is_sta_connected();
 }
 
 bool get_own_ip_and_mac(esp_netif_t *netif, esp_netif_ip_info_t *ip_info, uint8_t *mac) {

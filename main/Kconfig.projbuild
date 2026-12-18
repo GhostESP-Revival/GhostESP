@@ -16,6 +16,11 @@ menu "Ghost ESP Options"
         bool "Banshee Lite S3 profile"
         default n
 
+    config GHOSTCAM
+        bool "GhostCam profile"
+        default n
+        depends on IDF_TARGET_ESP32S3
+
     config GHOSTLINK_TX_PIN
         int "GhostLink TX Pin"
         range -1 48
