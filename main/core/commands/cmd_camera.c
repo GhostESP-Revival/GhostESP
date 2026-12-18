@@ -33,8 +33,7 @@ void handle_motion_cmd(int argc, char **argv) {
     }
 
     if (strcmp(argv[1], "start") == 0) {
-        camera_stream_stop();
-        esp_err_t ret = motion_detector_start();
+        esp_err_t ret = camera_stream_start_motion();
         if (ret == ESP_OK) {
             glog("[MOTION] Started\n");
         } else {

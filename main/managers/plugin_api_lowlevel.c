@@ -1415,21 +1415,16 @@ bool plugin_api_ethernet_ip(char *out, size_t out_len) {
 int plugin_api_camera_capture_jpeg(void *buffer, size_t buffer_len) {
     if (!has_permission(PLUGIN_PERMISSION_CAMERA) || !buffer || buffer_len == 0) return -1;
 #if CONFIG_HAS_CAMERA
-    CameraStreamState state = camera_stream_get_state();
-    bool started = false;
-    if (!state.is_running) {
-        if (camera_stream_start() != ESP_OK) return -1;
-        started = true;
-    }
+    if (!camera_stream_begin_capture()) return -1;
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) {
-        if (started) camera_stream_stop();
+        camera_stream_end_capture();
         return -1;
     }
     size_t copy_len = fb->len < buffer_len ? fb->len : buffer_len;
     memcpy(buffer, fb->buf, copy_len);
     esp_camera_fb_return(fb);
-    if (started) camera_stream_stop();
+    camera_stream_end_capture();
     return (int)copy_len;
 #else
     return -1;
@@ -1441,22 +1436,17 @@ bool plugin_api_camera_capture_jpeg_file(const char *app_relative_path) {
 #if CONFIG_HAS_CAMERA
     char full_path[PLUGIN_APP_PATH_MAX];
     if (!plugin_api_internal_build_app_path(app_relative_path, full_path, sizeof(full_path))) return false;
-    CameraStreamState state = camera_stream_get_state();
-    bool started = false;
-    if (!state.is_running) {
-        if (camera_stream_start() != ESP_OK) return false;
-        started = true;
-    }
+    if (!camera_stream_begin_capture()) return false;
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) {
-        if (started) camera_stream_stop();
+        camera_stream_end_capture();
         return false;
     }
     FILE *f = fopen(full_path, "wb");
     bool ok = f && fwrite(fb->buf, 1, fb->len, f) == fb->len;
     if (f) fclose(f);
     esp_camera_fb_return(fb);
-    if (started) camera_stream_stop();
+    camera_stream_end_capture();
     return ok;
 #else
     (void)app_relative_path;

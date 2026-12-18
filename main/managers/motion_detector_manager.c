@@ -140,7 +140,7 @@ static camera_config_t motion_make_camera_config(pixformat_t format,
         .jpeg_quality = jpeg_quality,
         .fb_count = has_psram ? (size_t)fb_count : 1,
         .fb_location = has_psram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM,
-        .grab_mode = CAMERA_GRAB_LATEST,
+        .grab_mode = format == PIXFORMAT_GRAYSCALE ? CAMERA_GRAB_WHEN_EMPTY : CAMERA_GRAB_LATEST,
     };
     return config;
 }
@@ -151,7 +151,7 @@ static bool init_camera(void)
     camera_config_t config = motion_make_camera_config(PIXFORMAT_GRAYSCALE,
                                                        FRAMESIZE_QQVGA,
                                                        JPEG_QUALITY,
-                                                       2);
+                                                       1);
 
     esp_err_t err = esp_camera_init(&config);
     if (err != ESP_OK) {
@@ -170,7 +170,7 @@ static bool init_camera(void)
     frame_height = 120;
     prev_frame_len = frame_width * frame_height;
     g_motion_detector.using_psram = has_psram;
-    glog("[MOTION] Camera: QQVGA grayscale (%s buffers)\n", has_psram ? "PSRAM" : "DRAM");
+    glog("[MOTION] Camera: QQVGA grayscale (single %s buffer)\n", has_psram ? "PSRAM" : "DRAM");
     return true;
 }
 
@@ -1116,7 +1116,12 @@ static void motion_detection_task(void *arg)
     (void)motion_detector_get_night_time(NULL);
 
     while (g_motion_detector.is_running) {
+        TickType_t sample_start = xTaskGetTickCount();
         camera_fb_t *fb = esp_camera_fb_get();
+        if (!g_motion_detector.is_running) {
+            if (fb) esp_camera_fb_return(fb);
+            break;
+        }
         if (!fb || fb->format != PIXFORMAT_GRAYSCALE || (int)fb->len < prev_frame_len) {
             if (fb) esp_camera_fb_return(fb);
             tracker.pending = false;
@@ -1160,10 +1165,20 @@ static void motion_detection_task(void *arg)
             send_motion_webhook(job);
         }
 
-        if (fb) esp_camera_fb_return(fb);
-        if (warmup_frames > 0) continue;
-        int delay_ms = tracker.pending ? MOTION_CONFIRM_MS : g_motion_detector.interval_ms;
-        vTaskDelay(pdMS_TO_TICKS(delay_ms));
+        if (fb) {
+            /* Hold the only buffer during the wait. Returning it early would
+             * queue a stale sample immediately, before the detection interval. */
+            int delay_ms = tracker.pending ? MOTION_CONFIRM_MS : g_motion_detector.interval_ms;
+            TickType_t period = pdMS_TO_TICKS(delay_ms);
+            TickType_t elapsed = xTaskGetTickCount() - sample_start;
+            while (g_motion_detector.is_running && elapsed < period) {
+                TickType_t wait = period - elapsed;
+                if (wait > pdMS_TO_TICKS(500)) wait = pdMS_TO_TICKS(500);
+                vTaskDelay(wait);
+                elapsed = xTaskGetTickCount() - sample_start;
+            }
+            esp_camera_fb_return(fb);
+        }
     }
 
     deinit_camera();
@@ -1254,9 +1269,9 @@ esp_err_t motion_detector_start(void)
     return ESP_OK;
 }
 
-void motion_detector_stop(void)
+bool motion_detector_stop(void)
 {
-    if (!g_motion_detector.is_running && s_motion_task_exited) return;
+    if (!g_motion_detector.is_running && s_motion_task_exited) return true;
     g_motion_detector.is_running = false;
     int waited_ms = 0;
     while (!s_motion_task_exited && waited_ms < 6000) {
@@ -1265,8 +1280,9 @@ void motion_detector_stop(void)
     }
     if (!s_motion_task_exited) {
         glog("[MOTION] Stop timed out waiting for task; will not free active buffers\n");
-        return;
+        return false;
     }
+    return true;
 }
 
 void motion_detector_set_threshold(int threshold)

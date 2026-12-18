@@ -38,6 +38,7 @@ static const char *TAG = "camera_stream";
 
 static volatile bool stream_running = false;
 static volatile bool stream_active = false;
+static SemaphoreHandle_t s_camera_mutex;
 
 static CameraStreamState stream_state = {
     .is_running = false,
@@ -127,6 +128,8 @@ static void camera_load_settings(void) {
 }
 
 void camera_stream_init(void) {
+    if (!s_camera_mutex) s_camera_mutex = xSemaphoreCreateMutex();
+    if (!s_camera_mutex) glog("[CAM_STREAM] Cannot allocate camera mutex\n");
     stream_state.is_running = false;
     stream_state.frames_sent = 0;
     stream_state.client_count = 0;
@@ -209,59 +212,95 @@ static bool init_camera_stream(void) {
     return true;
 }
 
-esp_err_t camera_stream_start(void) {
-    if (stream_running) {
-        glog("[CAM_STREAM] Already running\n");
-        return ESP_OK;
-    }
-
-    if (g_motion_detector.is_running) {
-        glog("[CAM_STREAM] Stopping motion detector to free camera...\n");
-        motion_detector_stop();
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-
-    ghostcam_manager_power_set_active(true);
-    if (!init_camera_stream()) {
-        glog("[CAM_STREAM] Failed to start\n");
-        ghostcam_manager_power_set_active(false);
-        return ESP_FAIL;
-    }
-
-    stream_running = true;
-    stream_state.is_running = true;
-    stream_state.frames_sent = 0;
-    glog("[CAM_STREAM] Started - %s @ %d fps, quality %d\n",
-         framesize_to_name(stream_state.frame_size),
-         stream_state.fps_target, stream_state.quality);
-    return ESP_OK;
+/* stream_running arms the endpoint. The driver and CPU boost belong only
+ * to a connected viewer or a plugin holding the capture mutex. */
+static bool camera_lock(void) {
+    return s_camera_mutex && xSemaphoreTake(s_camera_mutex, portMAX_DELAY) == pdTRUE;
 }
 
-void camera_stream_stop(void) {
-    if (!stream_running) {
-        glog("[CAM_STREAM] Not running\n");
-        return;
-    }
-
-    stream_running = false;
-
-    int timeout = 60;
-    while (stream_active && timeout-- > 0) {
-        vTaskDelay(pdMS_TO_TICKS(50));
-    }
-
-    if (stream_active) {
-        glog("[CAM_STREAM] Warning: stream still active during stop\n");
-    }
-
-    esp_camera_deinit();
+static void camera_idle_locked(void) {
+    if (s_applied_frame_size >= 0) esp_camera_deinit();
     s_applied_frame_size = -1;
     s_applied_quality = -1;
     s_applied_vflip = -1;
     s_applied_hmirror = -1;
-    stream_state.is_running = false;
+    stream_state.using_psram = false;
     ghostcam_manager_power_set_active(false);
-    glog("[CAM_STREAM] Stopped (frames sent: %d)\n", stream_state.frames_sent);
+    glog("[CAM_STREAM] Idle, camera driver stopped\n");
+}
+
+esp_err_t camera_stream_start(void) {
+    if (!camera_lock()) return ESP_ERR_NO_MEM;
+    esp_err_t result = ESP_OK;
+    if (!stream_running) {
+        if (stream_active || !motion_detector_stop()) {
+            result = ESP_ERR_INVALID_STATE;
+        } else {
+            stream_state.frames_sent = 0;
+            stream_state.is_running = true;
+            stream_running = true;
+            glog("[CAM_STREAM] Ready, waiting for viewer\n");
+        }
+    }
+    xSemaphoreGive(s_camera_mutex);
+    return result;
+}
+
+void camera_stream_stop(void) {
+    if (!camera_lock()) return;
+    stream_running = false;
+    stream_state.is_running = false;
+    xSemaphoreGive(s_camera_mutex);
+
+    /* Only the stream worker can return its outstanding frame and tear down
+     * hardware. Never deinitialize underneath a blocked socket write. */
+    for (int i = 0; stream_active && i < 60; ++i) vTaskDelay(pdMS_TO_TICKS(50));
+    if (stream_active) glog("[CAM_STREAM] Waiting for viewer to release camera\n");
+}
+
+esp_err_t camera_stream_start_motion(void) {
+    camera_stream_stop();
+    if (!camera_lock()) return ESP_ERR_NO_MEM;
+    esp_err_t result = (stream_active || stream_running)
+                       ? ESP_ERR_INVALID_STATE : motion_detector_start();
+    xSemaphoreGive(s_camera_mutex);
+    return result;
+}
+
+/* Leave the mutex held until the plugin returns its JPEG, or until a
+ * viewer has claimed the camera. This also excludes resolution changes. */
+static bool camera_begin_locked_capture(bool viewer) {
+    if (!camera_lock()) return false;
+    if ((viewer && (!stream_running || stream_active)) ||
+        g_motion_detector.is_running || !motion_detector_stop()) {
+        xSemaphoreGive(s_camera_mutex);
+        return false;
+    }
+    if (s_applied_frame_size < 0) {
+        ghostcam_manager_power_set_active(true);
+        if (!init_camera_stream()) {
+            ghostcam_manager_power_set_active(false);
+            xSemaphoreGive(s_camera_mutex);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool camera_stream_begin_capture(void) {
+    return camera_begin_locked_capture(false);
+}
+
+void camera_stream_end_capture(void) {
+    if (!stream_active) camera_idle_locked();
+    xSemaphoreGive(s_camera_mutex);
+}
+
+static void camera_release_viewer(void) {
+    if (!camera_lock()) return;
+    camera_idle_locked();
+    stream_active = false;
+    xSemaphoreGive(s_camera_mutex);
 }
 
 void camera_stream_set_quality(int quality) {
@@ -441,6 +480,7 @@ esp_err_t camera_stream_status_http_handler(httpd_req_t *req) {
         return httpd_resp_sendstr(req, "{\"error\":\"Failed to allocate status\"}");
     }
     cJSON_AddBoolToObject(root, "running", st.is_running);
+    cJSON_AddBoolToObject(root, "camera_active", s_applied_frame_size >= 0);
     cJSON_AddStringToObject(root, "resolution", framesize_to_name(st.frame_size));
     cJSON_AddStringToObject(root, "applied_resolution", framesize_to_name(s_applied_frame_size));
     cJSON_AddStringToObject(root, "max_resolution", camera_stream_max_resolution_name());
@@ -787,11 +827,7 @@ esp_err_t camera_stream_motion_post_http_handler(httpd_req_t *req) {
     bool start_failed = false;
     if (has_enabled) {
         if (enabled && !g_motion_detector.is_running) {
-            if (stream_running) {
-                camera_stream_stop();
-                vTaskDelay(pdMS_TO_TICKS(100));
-            }
-            if (motion_detector_start() != ESP_OK) start_failed = true;
+            if (camera_stream_start_motion() != ESP_OK) start_failed = true;
         } else if (!enabled && g_motion_detector.is_running) {
             motion_detector_stop();
         }
@@ -1492,15 +1528,15 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "function stopRecording(){if(!rec)return;clearRecTimers();var active=rec;rec=null;cameraApp.classList.remove('recording');try{if(active.state!=='inactive')active.stop();}catch(e){}updateButtons();}\n"
         "function startRecording(){if(!REC_SUPPORTED||!streamReady()||rec)return;recCanvas=makeRecordingCanvas();recCtx=recCanvas.getContext('2d');drawCamera(recCtx);var targetFps=Math.min(15,Math.max(5,Number(fps.value)||15));recInterval=1000/targetFps;recLastDraw=0;try{recStream=recCanvas.captureStream(targetFps);}catch(e){recCanvas=null;recCtx=null;return;}recChunks=[];var mime=pickMime(),actualMime=mime||'video/webm';try{rec=new MediaRecorder(recStream,mime?{mimeType:mime}:undefined);actualMime=rec.mimeType||actualMime;}catch(e){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;recCanvas=null;recCtx=null;return;}rec.ondataavailable=function(e){if(e.data&&e.data.size)recChunks.push(e.data);};rec.onerror=function(){showNotice('Recording failed',false);};rec.onstop=function(){clearRecTimers();if(recStream){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;}var blob=new Blob(recChunks,{type:actualMime});var ext=actualMime.indexOf('mp4')>=0?'mp4':'webm';recChunks=[];rec=null;cameraApp.classList.remove('recording');recCanvas=null;recCtx=null;if(blob.size>0){var fname='ghostesp_'+stamp()+'.'+ext;showNotice('Saving video...',true);setTimeout(function(){try{downloadBlob(blob,fname);}catch(_e){showNotice('Video download failed',false);}},120);}else{showNotice('Recording empty',false);}if(desired)setStatus('Streaming','good');updateButtons();};try{rec.start();}catch(e){rec=null;if(recStream){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;}recCanvas=null;recCtx=null;updateButtons();return;}recStart=Date.now();cameraApp.classList.add('recording');setStatus('REC 00:00','bad');updateButtons();function draw(ts){if(!rec)return;if(!ts||ts-recLastDraw>=recInterval-1){if(!stream.hidden&&stream.naturalWidth>0){try{drawCamera(recCtx);}catch(_e){}}recLastDraw=ts||Date.now();}recRaf=requestAnimationFrame(draw);}recRaf=requestAnimationFrame(draw);recTimer=setInterval(function(){if(!rec)return;var s=Math.floor((Date.now()-recStart)/1000),mm=String(Math.floor(s/60)).padStart(2,'0'),ss=String(s%60).padStart(2,'0');setStatus('REC '+mm+':'+ss,'bad');},250);}\n"
         "function setToggle(running){toggle.textContent=running?'Stop Stream':'Start Stream';toggle.className=running?'pill-btn danger':'pill-btn primary';toggle.setAttribute('aria-label',running?'Stop stream':'Start stream');}\n"
-        "function loadStream(){if(!desired)return;if(retryTimer){clearTimeout(retryTimer);retryTimer=null;}if(reloadTimer){clearTimeout(reloadTimer);reloadTimer=null;}stream.hidden=true;updateButtons();showLoading(true);stream.src='/camera/stream?t='+Date.now();}\n"
+        "function loadStream(){if(!desired||(document.hidden&&!rec))return;if(retryTimer){clearTimeout(retryTimer);retryTimer=null;}if(reloadTimer){clearTimeout(reloadTimer);reloadTimer=null;}stream.hidden=true;updateButtons();showLoading(true);stream.src='/camera/stream?t='+Date.now();}\n"
         "function reloadStreamSoon(delay){if(!desired)return;if(reloadTimer){clearTimeout(reloadTimer);reloadTimer=null;}setStatus('Applying','warn');showLoading(true);stream.hidden=true;updateButtons();reloadTimer=setTimeout(function(){reloadTimer=null;if(desired)loadStream();},delay);}\n"
-        "function waitResolutionApplied(name,tries){if(!desired){reconfiguring=false;return;}fetch('/camera/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(!desired){reconfiguring=false;return;}if(d&&d.applied_resolution===name){browserVflip=!!d.browser_vflip;applyPreview();reconfiguring=false;reloadStreamSoon(80);return;}if(d&&d.running&&!d.client){loadStream();}if(tries>0){setTimeout(function(){waitResolutionApplied(name,tries-1);},150);}else{reconfiguring=false;showNotice('Resolution failed',false);loadHardwareState();reloadStreamSoon(200);}}).catch(function(){if(tries>0){setTimeout(function(){waitResolutionApplied(name,tries-1);},150);}else{reconfiguring=false;showNotice('Resolution failed',false);reloadStreamSoon(300);}});}\n"
+        "function waitResolutionApplied(name,tries){if(!desired||(document.hidden&&!rec)){reconfiguring=false;return;}fetch('/camera/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(!desired||(document.hidden&&!rec)){reconfiguring=false;return;}if(d&&d.applied_resolution===name){browserVflip=!!d.browser_vflip;applyPreview();reconfiguring=false;reloadStreamSoon(80);return;}if(d&&d.running&&!d.client&&d.resolution===name){reconfiguring=false;loadStream();return;}if(tries>0){setTimeout(function(){waitResolutionApplied(name,tries-1);},150);}else{reconfiguring=false;showNotice('Resolution failed',false);loadHardwareState();reloadStreamSoon(200);}}).catch(function(){if(tries>0){setTimeout(function(){waitResolutionApplied(name,tries-1);},150);}else{reconfiguring=false;showNotice('Resolution failed',false);reloadStreamSoon(300);}});}\n"
         "function scheduleStart(){if(!desired)return;if(startTimer)clearTimeout(startTimer);startTimer=setTimeout(function(){startTimer=null;if(desired)loadStream();},START_DELAY);}\n"
         "function start(){if(desired)return;if(motionRunning){motionRunning=false;if(motionEnable)setActive(motionEnable,false);if(motionState)motionState.textContent='Off';setMotionInfo('Motion monitoring is off.');}desired=true;clearTimers();setToggle(true);setStatus('Starting','warn');showLoading(true);stream.hidden=true;updateButtons();cmd('camerastream start').then(scheduleStart,function(){if(desired)setStatus('Unavailable','bad');scheduleStart();});}\n"
         "function stop(){if(!desired)return;if(rec)stopRecording();desired=false;reconfiguring=false;clearTimers();stream.hidden=true;stream.removeAttribute('src');showLoading(false);setStatus('Stopped','');setToggle(false);updateButtons();cmd('camerastream stop').catch(function(){});}\n"
         "function applySetting(command){return cmd(command).catch(function(){showNotice('Setting failed',false);});}\n"
-        "stream.addEventListener('load',function(){if(!desired)return;retryTimer=null;reloadTimer=null;reconfiguring=false;stream.hidden=false;showLoading(false);if(!rec)setStatus('Streaming','good');updateButtons();loadHardwareState();});\n"
-        "stream.addEventListener('error',function(){if(!desired)return;if(reconfiguring){stream.hidden=true;updateButtons();showLoading(true);return;}if(reloadTimer)return;stream.hidden=true;updateButtons();showLoading(true);setStatus('Reconnecting','warn');if(retryTimer)return;retryTimer=setTimeout(function(){retryTimer=null;if(desired)loadStream();},RETRY_DELAY);});\n"
+        "stream.addEventListener('load',function(){if(!desired||(document.hidden&&!rec))return;retryTimer=null;reloadTimer=null;reconfiguring=false;stream.hidden=false;showLoading(false);if(!rec)setStatus('Streaming','good');updateButtons();loadHardwareState();});\n"
+        "stream.addEventListener('error',function(){if(!desired||(document.hidden&&!rec))return;if(reconfiguring){stream.hidden=true;updateButtons();showLoading(true);return;}if(reloadTimer)return;stream.hidden=true;updateButtons();showLoading(true);setStatus('Reconnecting','warn');if(retryTimer)return;retryTimer=setTimeout(function(){retryTimer=null;if(desired)loadStream();},RETRY_DELAY);});\n"
         "toggle.addEventListener('click',function(){if(desired)stop();else start();});\n"
         "snapBtn.addEventListener('click',capturePhoto);\n"
         "shutterBtn.addEventListener('click',function(){if(rec){stopRecording();return;}if(mode==='video'){startRecording();}else{saveSnapshot();}});\n"
@@ -1533,7 +1569,9 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "quality.addEventListener('change',function(){applySetting('camerastream quality '+quality.value);});\n"
         "resolution.addEventListener('change',function(){var selected=resolution.value,selectedFps=rebuildFpsOptions(fps.value);if(desired){reconfiguring=true;setStatus('Applying','warn');showLoading(true);stream.hidden=true;updateButtons();}cmd('camerastream resolution '+selected).then(function(){return cmd('camerastream fps '+selectedFps);}).then(function(){if(desired)waitResolutionApplied(selected,40);else reconfiguring=false;},function(){reconfiguring=false;showNotice('Resolution failed',false);if(desired)loadStream();});});\n"
         "fps.addEventListener('change',function(){applySetting('camerastream fps '+fps.value);});\n"
-        "document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible'&&desired&&stream.hidden)loadStream();});\n"
+        "function pauseHiddenPreview(){if(!desired||rec)return;clearTimers();reconfiguring=false;stream.hidden=true;stream.removeAttribute('src');updateButtons();}\n"
+        "document.addEventListener('visibilitychange',function(){if(document.hidden)pauseHiddenPreview();else if(desired&&stream.hidden)loadStream();});\n"
+        "window.addEventListener('pagehide',pauseHiddenPreview);\n"
         "if(!REC_SUPPORTED){modeVideoBtn.hidden=true;}\n"
         "setMode('photo');\n"
         "loadHardwareState();\n"
@@ -1567,7 +1605,9 @@ static void camera_stream_task(void *arg) {
 
     int frames = 0;
     while (stream_running) {
+        if (!camera_lock()) break;
         int cfg = camera_stream_apply_pending_config();
+        xSemaphoreGive(s_camera_mutex);
         if (cfg < 0) {
             glog("[CAM_STREAM] Camera reconfiguration failed; ending stream\n");
             break;
@@ -1617,10 +1657,10 @@ static void camera_stream_task(void *arg) {
         }
     }
 
+    camera_release_viewer();
     /* Terminate the chunked response cleanly so the browser closes the
      * multipart stream instead of waiting on an unfinished response. */
     (void)httpd_resp_send_chunk(req, NULL, 0);
-    stream_active = false;
     glog("[CAM_STREAM] Client disconnected after %d frames\n", frames);
     httpd_req_async_handler_complete(req);
     vTaskDelete(NULL);
@@ -1649,10 +1689,16 @@ esp_err_t camera_stream_http_handler(httpd_req_t *req) {
     httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
     httpd_resp_set_hdr(req, "X-Framerate", "15");
 
+    if (!camera_begin_locked_capture(true)) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_sendstr(req, "Camera unavailable");
+        return ESP_OK;
+    }
     stream_active = true;
+    xSemaphoreGive(s_camera_mutex);
     httpd_req_t *async_req = NULL;
     if (httpd_req_async_handler_begin(req, &async_req) != ESP_OK) {
-        stream_active = false;
+        camera_release_viewer();
         httpd_resp_set_status(req, "500 Internal Server Error");
         httpd_resp_set_type(req, "text/plain");
         httpd_resp_sendstr(req, "Camera stream unavailable");
@@ -1661,7 +1707,7 @@ esp_err_t camera_stream_http_handler(httpd_req_t *req) {
 
     camera_stream_task_arg_t *ctx = (camera_stream_task_arg_t *)calloc(1, sizeof(*ctx));
     if (!ctx) {
-        stream_active = false;
+        camera_release_viewer();
         httpd_req_async_handler_complete(async_req);
         return ESP_FAIL;
     }
@@ -1669,7 +1715,7 @@ esp_err_t camera_stream_http_handler(httpd_req_t *req) {
 
     if (xTaskCreate(camera_stream_task, "cam_stream", 4096, ctx, 5, NULL) != pdPASS) {
         free(ctx);
-        stream_active = false;
+        camera_release_viewer();
         httpd_req_async_handler_complete(async_req);
         return ESP_FAIL;
     }

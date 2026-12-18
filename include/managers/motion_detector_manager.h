@@ -46,7 +46,7 @@ typedef struct {
 
 void motion_detector_init(void);
 esp_err_t motion_detector_start(void);
-void motion_detector_stop(void);
+bool motion_detector_stop(void);
 void motion_detector_set_threshold(int threshold);
 void motion_detector_set_interval(int interval_ms);
 void motion_detector_set_trigger_percent(int percent);

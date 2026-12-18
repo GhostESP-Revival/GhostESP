@@ -21,6 +21,10 @@ typedef struct {
 void camera_stream_init(void);
 esp_err_t camera_stream_start(void);
 void camera_stream_stop(void);
+esp_err_t camera_stream_start_motion(void);
+/* Pair each successful begin with end on the same task after returning the frame. */
+bool camera_stream_begin_capture(void);
+void camera_stream_end_capture(void);
 void camera_stream_set_quality(int quality);
 void camera_stream_set_framesize(const char *name);
 void camera_stream_set_fps(int fps);
