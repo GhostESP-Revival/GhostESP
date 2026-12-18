@@ -139,7 +139,15 @@ static int i2c_manager_shared_lock_timeout_ms(i2c_port_num_t port)
 static esp_err_t i2c_manager_get_or_create_bus(i2c_port_num_t port)
 {
     if (s_i2c_bus[port]) {
-        return ESP_OK;
+        i2c_master_bus_handle_t current = NULL;
+        if (i2c_master_get_bus_handle(port, &current) == ESP_OK &&
+            current == s_i2c_bus[port]) {
+            return ESP_OK;
+        }
+        /* The shared bus may have been released so another peripheral could
+         * claim the pins; do not keep using a stale handle. */
+        s_i2c_bus[port] = NULL;
+        s_i2c_bus_owned[port] = false;
     }
 
     gpio_num_t sda = GPIO_NUM_NC;
@@ -164,32 +172,6 @@ static esp_err_t i2c_manager_get_or_create_bus(i2c_port_num_t port)
     return i2c_shared_get_or_create_bus(port, sda, scl, pullup, &s_i2c_bus[port], &s_i2c_bus_owned[port]);
 }
 
-static esp_err_t i2c_manager_add_device(i2c_port_num_t port, uint16_t addr, i2c_master_dev_handle_t *out_dev)
-{
-    if (!s_i2c_bus[port] || !out_dev) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    i2c_addr_bit_len_t addr_len = I2C_ADDR_BIT_LEN_7;
-    uint16_t device_addr = addr;
-
-#ifdef I2C_ADDR_BIT_LEN_10
-    if (addr & I2C_ADDR_10) {
-        addr_len = I2C_ADDR_BIT_LEN_10;
-        device_addr = addr & 0x3FF;
-    }
-#endif
-
-    i2c_device_config_t dev_config = {
-        .dev_addr_length = addr_len,
-        .device_address = device_addr,
-        .scl_speed_hz = i2c_port_speed(port),
-        .scl_wait_us = 0,
-    };
-
-    return i2c_master_bus_add_device(s_i2c_bus[port], &dev_config, out_dev);
-}
-
 esp_err_t I2C_FN(_init)(i2c_port_num_t port) {
 
     I2C_PORT_CHECK(port, ESP_FAIL);
@@ -205,19 +187,17 @@ esp_err_t I2C_FN(_init)(i2c_port_num_t port) {
             ESP_LOGE(TAG, "Failed to create I2C mutex for port %d", (int)port);
             return ESP_ERR_NO_MEM;
         }
+    }
 
-        ret = i2c_manager_get_or_create_bus(port);
-
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to initialise I2C port %d.", (int)port);
+    ret = i2c_manager_get_or_create_bus(port);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialise I2C port %d.", (int)port);
+        if (I2C_FN(_mutex)[port]) {
             vSemaphoreDelete(I2C_FN(_mutex)[port]);
             I2C_FN(_mutex)[port] = NULL;
-            s_i2c_bus[port] = NULL;
-            s_i2c_bus_owned[port] = false;
-        } else {
-            ESP_LOGI(TAG, "Initialised I2C master bus on port %d", (int)port);
         }
-
+        s_i2c_bus[port] = NULL;
+        s_i2c_bus_owned[port] = false;
     }
 
     return ret;
@@ -257,8 +237,16 @@ esp_err_t I2C_FN(_read)(i2c_port_num_t port, uint16_t addr, uint32_t reg, uint8_
             return ESP_ERR_TIMEOUT;
         }
 
+        esp_err_t bus_ret = i2c_manager_get_or_create_bus(port);
+        if (bus_ret != ESP_OK) {
+            i2c_bus_unlock((int)port);
+            I2C_FN(_unlock)((int)port);
+            return bus_ret;
+        }
+
         i2c_master_dev_handle_t dev = NULL;
-        result = i2c_manager_add_device(port, addr, &dev);
+        result = i2c_shared_get_device(s_i2c_bus[port], addr,
+                                       i2c_port_speed(port), &dev);
         if (result != ESP_OK) {
             i2c_bus_unlock((int)port);
             I2C_FN(_unlock)((int)port);
@@ -278,10 +266,6 @@ esp_err_t I2C_FN(_read)(i2c_port_num_t port, uint16_t addr, uint32_t reg, uint8_
             result = i2c_master_transmit_receive(dev, reg_buf, reg_len, buffer, size, timeout);
         } else {
             result = i2c_master_receive(dev, buffer, size, timeout);
-        }
-        esp_err_t remove_ret = i2c_master_bus_rm_device(dev);
-        if (result == ESP_OK && remove_ret != ESP_OK) {
-            result = remove_ret;
         }
         i2c_bus_unlock((int)port);
         I2C_FN(_unlock)((int)port);
@@ -333,8 +317,16 @@ esp_err_t I2C_FN(_write)(i2c_port_num_t port, uint16_t addr, uint32_t reg, const
             return ESP_ERR_TIMEOUT;
         }
 
+        esp_err_t bus_ret = i2c_manager_get_or_create_bus(port);
+        if (bus_ret != ESP_OK) {
+            i2c_bus_unlock((int)port);
+            I2C_FN(_unlock)((int)port);
+            return bus_ret;
+        }
+
         i2c_master_dev_handle_t dev = NULL;
-        result = i2c_manager_add_device(port, addr, &dev);
+        result = i2c_shared_get_device(s_i2c_bus[port], addr,
+                                       i2c_port_speed(port), &dev);
         if (result != ESP_OK) {
             i2c_bus_unlock((int)port);
             I2C_FN(_unlock)((int)port);
@@ -350,7 +342,6 @@ esp_err_t I2C_FN(_write)(i2c_port_num_t port, uint16_t addr, uint32_t reg, const
         }
         if (size > 0) {
             if (size > sizeof(tx) - tx_len) {
-                i2c_master_bus_rm_device(dev);
                 i2c_bus_unlock((int)port);
                 I2C_FN(_unlock)((int)port);
                 return ESP_ERR_INVALID_SIZE;
@@ -359,10 +350,6 @@ esp_err_t I2C_FN(_write)(i2c_port_num_t port, uint16_t addr, uint32_t reg, const
             tx_len += size;
         }
         result = i2c_master_transmit(dev, tx, tx_len, timeout);
-        esp_err_t remove_ret = i2c_master_bus_rm_device(dev);
-        if (result == ESP_OK && remove_ret != ESP_OK) {
-            result = remove_ret;
-        }
         i2c_bus_unlock((int)port);
         I2C_FN(_unlock)((int)port);
     } else {

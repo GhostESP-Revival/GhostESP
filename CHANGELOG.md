@@ -12,6 +12,7 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 - Added Hosyond E32R35T 3.5-inch ST7796U/XPT2046 board support - @Entropypiewholes (#415)
 - Added Banshee Lite support - @Billi-Green (#408)
 - Added IP5306 charger configuration and status support, and configured the Banshee Lite C5 to use its MAX17048 fuel gauge - @Billi-Green (#408)
+- Added GhostCam support with LED control and battery status in the WebUI - @Billi-Green (#447)
 - Sentry now identifies GhostNet networks as GhostESP devices
 - Added Sentry settings to choose which devices appear and turn popups on or off
 - Added Sentry logs to help explain why no devices appear
@@ -34,6 +35,7 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 
 ### Changed
 
+- Banshee Lite C5 and Banshee C5 now refresh battery readings in the background - @Billi-Green (#443)
 - Renamed Deauth to Reconnect Test and refreshed testing terminology
 - Improved Airspace Monitor alerts in crowded places
 - Airspace Monitor device rows stay in place while updating

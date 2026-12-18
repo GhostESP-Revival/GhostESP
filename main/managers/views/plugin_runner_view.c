@@ -794,10 +794,17 @@ void plugin_runner_get_callback(void **callback) {
     *callback = plugin_runner_event_handler;
 }
 
+static bool plugin_runner_rotation_busy(void) {
+    plugin_loaded_app_t *loaded = plugin_loader_current();
+    return (loaded && loaded->running) || s_launch_timer != NULL ||
+           s_tick_task != NULL;
+}
+
 View plugin_runner_view = {
     .root = NULL,
     .create = plugin_runner_view_create,
     .destroy = plugin_runner_view_destroy,
+    .rotation_busy = plugin_runner_rotation_busy,
     .input_callback = plugin_runner_event_handler,
     .name = "SD App",
     .get_hardwareinput_callback = plugin_runner_get_callback,

@@ -344,6 +344,15 @@ fail:
 
 esp_err_t esp_camera_deinit()
 {
+#if defined(CONFIG_GHOSTCAM) && CONFIG_OV3660_SUPPORT
+    /* The Sense board has no wired PWDN. Suspend the sensor via SCCB
+     * before releasing the bus. The OV3660 init sequence clears standby. */
+    sensor_t *sensor = esp_camera_sensor_get();
+    if (sensor && sensor->id.PID == OV3660_PID && sensor->set_reg &&
+        sensor->set_reg(sensor, 0x3008, 0x40, 0x40) != 0) {
+        ESP_LOGW(TAG, "OV3660 standby request failed");
+    }
+#endif
     esp_err_t ret = cam_deinit();
     CAMERA_DISABLE_OUT_CLOCK();
     if (s_state) {

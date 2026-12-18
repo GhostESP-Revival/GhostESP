@@ -446,14 +446,13 @@ static void json_apply_to_settings(FSettings *s, const cJSON *root) {
 }
 
 esp_err_t settings_backup_export_to_sd(void) {
-  bool was_mounted = sd_card_manager.is_initialized;
   bool display_was_suspended = false;
   esp_err_t mount_err = sd_card_mount_for_flush(&display_was_suspended);
   if (mount_err != ESP_OK) {
     ESP_LOGE(TAG, "mount failed: %s", esp_err_to_name(mount_err));
     return mount_err;
   }
-  bool did_mount = !was_mounted;
+  bool did_mount = true;
 
   cJSON *root = settings_to_json_object(&G_Settings);
   if (!root) {
@@ -489,14 +488,13 @@ esp_err_t settings_backup_export_to_sd(void) {
 }
 
 esp_err_t settings_backup_import_from_sd(void) {
-  bool was_mounted = sd_card_manager.is_initialized;
   bool display_was_suspended = false;
   esp_err_t mount_err = sd_card_mount_for_flush(&display_was_suspended);
   if (mount_err != ESP_OK) {
     ESP_LOGE(TAG, "mount failed: %s", esp_err_to_name(mount_err));
     return mount_err;
   }
-  bool did_mount = !was_mounted;
+  bool did_mount = true;
 
   FILE *f = fopen(SETTINGS_SD_BACKUP_PATH, "rb");
   if (!f) {

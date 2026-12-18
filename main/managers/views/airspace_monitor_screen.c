@@ -519,10 +519,15 @@ static void get_airspace_callback(void **callback) {
     }
 }
 
+static bool airspace_rotation_busy(void) {
+    return update_timer != NULL || root_container != NULL || airspace_pcap_owned;
+}
+
 View airspace_monitor_view = {
     .root = NULL,
     .create = airspace_monitor_view_create,
     .destroy = airspace_monitor_view_destroy,
+    .rotation_busy = airspace_rotation_busy,
     .input_callback = airspace_input_callback,
     .name = "AirspaceMonitorView",
     .get_hardwareinput_callback = get_airspace_callback

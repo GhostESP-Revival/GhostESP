@@ -17,6 +17,8 @@ uint32_t theme_palette_get_surface_alt(uint8_t theme);
 uint32_t theme_palette_get_text(uint8_t theme);
 uint32_t theme_palette_get_accent(uint8_t theme);
 
+static progress_bar_view_t *s_active_progress_view = NULL;
+
 struct progress_bar_view_t {
     lv_obj_t *container;
     lv_obj_t *card;
@@ -57,6 +59,7 @@ progress_bar_view_t *progress_bar_view_create(const char *title) {
 progress_bar_view_t *progress_bar_view_create_with_cancel(const char *title, void (*on_cancel)(void *), void *user_data) {
     progress_bar_view_t *view = calloc(1, sizeof(*view));
     if (!view) return NULL;
+    s_active_progress_view = view;
 
     uint8_t theme = settings_get_menu_theme(&G_Settings);
     lv_color_t bg = lv_color_hex(theme_palette_get_background(theme));
@@ -164,12 +167,14 @@ progress_bar_view_t *progress_bar_view_create_with_cancel(const char *title, voi
     view->tb = gui_touch_bar_create(view->container);
     view->touch_bar = view->tb.bar;
     if (view->touch_bar && lv_obj_is_valid(view->touch_bar)) {
-        // Shrink the card to leave room for the touch bar
-        lv_obj_set_height(view->card, card_h - gui_touch_bar_height());
         gui_touch_bar_hide_arrows(&view->tb);
         gui_touch_bar_set_callbacks(&view->tb, NULL, NULL,
                                     on_cancel ? progress_cancel_btn_cb : NULL, view,
                                     NULL, NULL);
+    }
+    /* Shrink the card to leave room for the touch bar or C5 gesture pill. */
+    if (gui_bottom_nav_height() > 0) {
+        lv_obj_set_height(view->card, card_h - gui_bottom_nav_height());
     }
 
     return view;
@@ -294,12 +299,45 @@ void progress_bar_view_set_indeterminate(progress_bar_view_t *view) {
 
 void progress_bar_view_close(progress_bar_view_t *view) {
     if (!view) return;
+    if (s_active_progress_view == view) s_active_progress_view = NULL;
     view->active = false;
     if (view->container && lv_obj_is_valid(view->container)) {
         lv_obj_del(view->container);
     }
     display_manager_restore_status_bar();
     free(view);
+}
+
+void progress_bar_view_on_orientation_changed(void) {
+    progress_bar_view_t *view = s_active_progress_view;
+    if (!view || !view->active) return;
+    const lv_coord_t content_h = (LV_VER_RES > GUI_STATUS_BAR_H)
+                                     ? (LV_VER_RES - GUI_STATUS_BAR_H)
+                                     : LV_VER_RES;
+    if (view->container && lv_obj_is_valid(view->container)) {
+        lv_obj_set_size(view->container, LV_HOR_RES, content_h);
+        lv_obj_set_pos(view->container, 0, (LV_VER_RES > GUI_STATUS_BAR_H) ? GUI_STATUS_BAR_H : 0);
+    }
+    if (view->card && lv_obj_is_valid(view->card)) {
+        lv_coord_t card_h = content_h;
+        lv_coord_t nav_h = gui_bottom_nav_height();
+        if (nav_h > 0) card_h -= nav_h;
+        if (card_h < 40) card_h = 40;
+        lv_obj_set_size(view->card, LV_HOR_RES, card_h);
+    }
+    if (view->title && lv_obj_is_valid(view->title)) {
+        lv_obj_set_style_text_font(view->title, progress_title_font(), 0);
+    }
+    if (view->percent && lv_obj_is_valid(view->percent)) {
+        lv_obj_set_style_text_font(view->percent, progress_body_font(), 0);
+    }
+    if (view->subtext && lv_obj_is_valid(view->subtext)) {
+        lv_obj_set_style_text_font(view->subtext, progress_body_font(), 0);
+    }
+    if (view->container && lv_obj_is_valid(view->container)) {
+        lv_obj_update_layout(view->container);
+        lv_obj_invalidate(view->container);
+    }
 }
 
 bool progress_bar_view_is_active(const progress_bar_view_t *view) {

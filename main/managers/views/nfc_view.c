@@ -5941,7 +5941,7 @@ void nfc_view_create(void) {
 
 #ifdef CONFIG_USE_TOUCHSCREEN
     const int STATUS_BAR_HEIGHT = GUI_STATUS_BAR_H;
-    const int TOUCH_BAR_HEIGHT = gui_touch_bar_height();
+    const int TOUCH_BAR_HEIGHT = gui_bottom_nav_height();
     int container_height = LV_VER_RES - STATUS_BAR_HEIGHT - TOUCH_BAR_HEIGHT;
     lv_obj_set_size(menu_container, GUI_OPTIONS_LIST_WIDTH, container_height);
     lv_obj_align(menu_container, LV_ALIGN_TOP_MID, 0, STATUS_BAR_HEIGHT);
@@ -5978,7 +5978,8 @@ void nfc_view_create(void) {
      * elsewhere and back) restores the previously highlighted row instead
      * of always landing on the first item. Submenu state (in_saved_list
      * etc.) still always resets to root on re-entry, unchanged. */
-    if (gui_router_previous_view() == &main_menu_view) {
+    if (gui_router_previous_view() == &main_menu_view &&
+        !display_manager_is_orientation_relayout()) {
         selected_index = 0;
     } else if (selected_index < 0 || selected_index >= num_items) {
         selected_index = 0;
@@ -6061,10 +6062,21 @@ void get_nfc_callback(void **cb) {
     if (cb) *cb = nfc_view_input_cb;
 }
 
+static bool nfc_view_rotation_busy(void) {
+    return nfc_scan_task_handle != NULL || nfc_scan_retry_timer != NULL ||
+           nfc_scan_popup != NULL || nfc_write_popup != NULL ||
+           nfc_write_in_progress || nfc_write_cancel ||
+           nfc_emu_popup != NULL || nfc_emu_active || cu_popup != NULL ||
+           cu_busy || saved_popup != NULL || keys_popup != NULL ||
+           nfc_credits_popup != NULL || saved_delete_confirm_popup != NULL ||
+           in_saved_list || in_mfc_menu || in_tools_menu || nfc_paused;
+}
+
 View nfc_view = {
     .root = NULL,
     .create = nfc_view_create,
     .destroy = nfc_view_destroy,
+    .rotation_busy = nfc_view_rotation_busy,
     .input_callback = nfc_view_input_cb,
     .name = "NFC",
     .get_hardwareinput_callback = get_nfc_callback

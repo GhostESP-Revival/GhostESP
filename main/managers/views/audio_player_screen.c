@@ -38,7 +38,7 @@ void audio_player_set_return_view(View *view) {
  * full-width bar with a centered Back button. Height matches
  * SCROLL_BTN_SIZE + 2*SCROLL_BTN_PADDING used by those views. */
 #define AUDIO_TOUCH_BAR_H 34
-#if GUI_LARGE_TOUCH_UI
+#if GUI_TOUCH_GESTURE_UI
 #define AUDIO_BOTTOM_SAFE_H GUI_HOME_SAFE_H
 #else
 #define AUDIO_BOTTOM_SAFE_H AUDIO_TOUCH_BAR_H

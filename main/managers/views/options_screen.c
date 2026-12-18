@@ -897,7 +897,7 @@ static void ota_show_sd_install_confirm(void) {
         ota_status_show_result("SD Update Unavailable", "SD card firmware install is not available on this board.");
         return;
     }
-    if (!sd_card_manager.is_initialized) {
+    if (!sd_card_manager.is_initialized && !sd_card_needs_jit_mount()) {
         ota_status_show_result("SD Update", "SD card not mounted.");
         return;
     }
@@ -4340,7 +4340,7 @@ static void update_scroll_buttons_visibility(void) {
 static void reserve_detail_touch_bar_space(detail_view_t *dv) {
 #ifdef CONFIG_USE_TOUCHSCREEN
     if (dv) {
-        detail_view_set_bottom_reserved(dv, gui_touch_bar_height());
+        detail_view_set_bottom_reserved(dv, gui_bottom_nav_height());
     }
 #else
     (void)dv;
@@ -4812,8 +4812,9 @@ void options_menu_create() {
                           s_resume_menu_state.dualcomm_state == current_dualcomm_menu_state &&
                           s_resume_menu_state.settings_root == current_settings_root &&
                           s_resume_menu_state.settings_category == current_settings_category &&
-                          gui_router_previous_view() != &main_menu_view &&
-                          gui_router_previous_view() != &apps_menu_view;
+                          (display_manager_is_orientation_relayout() ||
+                           (gui_router_previous_view() != &main_menu_view &&
+                            gui_router_previous_view() != &apps_menu_view));
     if (!restoring_view) {
         s_resume_menu_state.valid = false;
         s_pending_restore_state.valid = false;
@@ -5075,10 +5076,17 @@ void options_menu_create() {
     }
 
     if (!is_settings_mode && options == NULL) {
-        if (s_pending_detail_resume == RESUME_NONE) {
+        if (display_manager_is_orientation_relayout() &&
+            s_pending_detail_resume == RESUME_NONE) {
+            /* A live detail overlay (sinkhole/cert results) is preserved
+             * across rotation; build an empty backing list instead of
+             * navigating away from Options. */
+            static const char *const empty_backing_options[] = { NULL };
+            options = empty_backing_options;
+        } else if (s_pending_detail_resume == RESUME_NONE) {
             display_manager_switch_view(&main_menu_view);
             return;
-        }
+        } else {
         switch (s_pending_detail_resume) {
         case RESUME_AP_DETAIL:
             current_wifi_menu_state = ap_detail_return_state;
@@ -5112,6 +5120,7 @@ void options_menu_create() {
             display_manager_switch_view(&main_menu_view);
             return;
         }
+        }
     }
 
     num_items = 0;
@@ -5135,7 +5144,7 @@ void options_menu_create() {
 
     /* Status bar already handled by options_view_create */
 #ifdef CONFIG_USE_TOUCHSCREEN
-    const int BUTTON_AREA_HEIGHT = gui_touch_bar_height();
+    const int BUTTON_AREA_HEIGHT = gui_bottom_nav_height();
     int container_height = screen_height - STATUS_BAR_HEIGHT - BUTTON_AREA_HEIGHT;
     lv_obj_set_size(menu_container, screen_width, container_height);
     lv_obj_align(menu_container, LV_ALIGN_TOP_MID, 0, STATUS_BAR_HEIGHT);
@@ -6375,10 +6384,10 @@ static void settings_select_open(int setting_index) {
 
     int bottom_reserved = 8;
 #ifdef CONFIG_USE_TOUCHSCREEN
-    bottom_reserved += gui_touch_bar_height();
+    bottom_reserved += gui_bottom_nav_height();
 #endif
-#if GUI_LARGE_TOUCH_UI
-    bottom_reserved = GUI_HOME_SAFE_H + 16;
+#if GUI_TOUCH_GESTURE_UI
+    bottom_reserved = GUI_HOME_SAFE_H + (GUI_LARGE_SCREEN ? 16 : 8);
 #endif
     gui_select_overlay_config_t cfg = {
         .parent = lv_layer_top(),
@@ -7077,6 +7086,7 @@ void handle_hardware_button_press_options(InputEvent *event) {
                 int dx = data->point.x - opt_touch_start_x;
                 int dy = data->point.y - opt_touch_start_y;
                 int thr_y = LV_VER_RES / 20;
+                int thr_x = LV_HOR_RES / 20;
 
                 // Swipe scrolling: route to whichever region the press started in.
                 if (abs(dy) > thr_y) {
@@ -7088,7 +7098,7 @@ void handle_hardware_button_press_options(InputEvent *event) {
 
                 // Tap handling - only action rows are tappable. If the press
                 // started over the info panel, swallow the tap (no action).
-                if (abs(dy) <= thr_y && abs(dx) <= thr_y &&
+                if (abs(dy) <= thr_y && abs(dx) <= thr_x &&
                     action_list && lv_obj_is_valid(action_list) &&
                     scroll_target == action_list) {
                     uint32_t child_cnt = lv_obj_get_child_cnt(action_list);
@@ -7735,6 +7745,15 @@ void handle_hardware_button_press_options(InputEvent *event) {
                 ESP_LOGI(TAG, "System back swipe pressed, going back");
                 back_event_cb(NULL);
 #else
+#if defined(CONFIG_BANSHEE_LITE_C5)
+                if (event->is_touch_move) {
+                    /* Synthesized C5 left-edge back gesture, not the
+                     * physical joystick-left value decrement. */
+                    ESP_LOGI(TAG, "System back swipe pressed, going back");
+                    back_event_cb(NULL);
+                    return;
+                }
+#endif
                 // in settings submenu, check if we're on the back option
                 lv_obj_t *sel = lv_obj_get_child(menu_container, selected_item_index);
                 if (sel) {
@@ -11206,9 +11225,21 @@ void options_menu_destroy() {
         detail_view_destroy(mdns_detail_view);
         mdns_detail_view = NULL;
     }
+    if (ble_gatt_detail_view) {
+        detail_view_destroy(ble_gatt_detail_view);
+        ble_gatt_detail_view = NULL;
+    }
     if (gtk_abuse_detail_view) {
         detail_view_destroy(gtk_abuse_detail_view);
         gtk_abuse_detail_view = NULL;
+    }
+    if (govee_detail_view) {
+        detail_view_destroy(govee_detail_view);
+        govee_detail_view = NULL;
+    }
+    if (enum_detail_view) {
+        detail_view_destroy(enum_detail_view);
+        enum_detail_view = NULL;
     }
 
     close_all_scan_status_overlays();
@@ -11267,6 +11298,63 @@ void options_menu_destroy() {
     }
 }
 
+static void options_menu_relayout(void) {
+    typedef struct {
+        detail_view_t **slot;
+        detail_view_t *saved;
+    } saved_detail_t;
+    saved_detail_t details[] = {
+        {&sinkhole_detail_view, sinkhole_detail_view},
+        {&cert_scan_detail_view, cert_scan_detail_view},
+        {&ap_detail_view, ap_detail_view},
+        {&sta_detail_view, sta_detail_view},
+        {&ble_detect_detail_view, ble_detect_detail_view},
+        {&ble_adv_detail_view, ble_adv_detail_view},
+        {&ble_gatt_detail_view, ble_gatt_detail_view},
+        {&gtk_abuse_detail_view, gtk_abuse_detail_view},
+        {&arp_detail_view, arp_detail_view},
+        {&govee_detail_view, govee_detail_view},
+        {&mdns_detail_view, mdns_detail_view},
+        {&enum_detail_view, enum_detail_view},
+        {&sweep_detail_view, sweep_detail_view},
+    };
+    bool had_detail = false;
+    for (size_t i = 0; i < sizeof(details) / sizeof(details[0]); i++) {
+        if (details[i].saved) {
+            had_detail = true;
+            *details[i].slot = NULL; /* keep the live overlay through the swap */
+        }
+    }
+    bool had_info_detail = s_info_detail_active;
+
+    char saved_title[80];
+    const char *current_title = display_manager_get_status_title();
+    saved_title[0] = '\0';
+    if (had_detail && current_title) {
+        strncpy(saved_title, current_title, sizeof(saved_title) - 1);
+        saved_title[sizeof(saved_title) - 1] = '\0';
+    }
+
+    options_menu_destroy();
+    options_menu_create();
+
+    if (had_info_detail && !had_detail) {
+        options_show_info_detail();
+    }
+    for (size_t i = 0; i < sizeof(details) / sizeof(details[0]); i++) {
+        *details[i].slot = details[i].saved;
+        if (details[i].saved) detail_view_relayout(details[i].saved);
+    }
+    if (had_detail && saved_title[0] != '\0') {
+        display_manager_add_status_bar(saved_title);
+    }
+#ifdef CONFIG_USE_TOUCHSCREEN
+    if (s_opt_touch_tb.bar && lv_obj_is_valid(s_opt_touch_tb.bar)) {
+        lv_obj_move_foreground(s_opt_touch_tb.bar);
+    }
+#endif
+}
+
 void options_menu_refresh_theme(void) {
     if (!options_menu_view.root || !lv_obj_is_valid(options_menu_view.root)) return;
 
@@ -11289,9 +11377,34 @@ void options_menu_refresh_theme(void) {
 
 void get_options_menu_callback(void **callback) { *callback = options_menu_view.input_callback; }
 
+static bool options_menu_rotation_busy(void) {
+    if (scan_all_flow_active ||
+        ap_scan_status != NULL || ap_scan_poll_timer != NULL ||
+        sta_scan_status != NULL || sta_scan_poll_timer != NULL ||
+        ble_detect_status != NULL || ble_detect_poll_timer != NULL ||
+        ble_adv_status != NULL || ble_adv_poll_timer != NULL ||
+        ble_gatt_status != NULL || ble_gatt_poll_timer != NULL ||
+        arp_scan_status != NULL || arp_scan_poll_timer != NULL ||
+        govee_scan_status != NULL || govee_scan_poll_timer != NULL ||
+        mdns_scan_status != NULL || mdns_scan_poll_timer != NULL ||
+        enum_scan_status != NULL || enum_scan_poll_timer != NULL ||
+        sweep_scan_status != NULL || sweep_poll_timer != NULL ||
+        cert_scan_status != NULL || cert_scan_poll_timer != NULL ||
+        cert_scan_start_timer != NULL || cert_scan_refresh_timer != NULL ||
+        gtk_abuse_status != NULL || track_meter != NULL) {
+        return true;
+    }
+#if GHOSTESP_OTA_SUPPORTED
+    if (ota_status_overlay != NULL || ota_status_poll_timer != NULL) return true;
+#endif
+    return false;
+}
+
 View options_menu_view = {.root = NULL,
                           .create = options_menu_create,
                           .destroy = options_menu_destroy,
+                          .relayout = options_menu_relayout,
+                          .rotation_busy = options_menu_rotation_busy,
                           .input_callback = handle_hardware_button_press_options,
                           .name = "Options Screen",
                           .get_hardwareinput_callback = get_options_menu_callback};
@@ -13903,9 +14016,13 @@ static void start_track_overlay(track_source_t src, const char *status_title,
     }
 
 #ifdef CONFIG_USE_TOUCHSCREEN
+#if defined(CONFIG_BANSHEE_LITE_C5)
+    rssi_meter_set_bottom_reserved(track_meter, gui_bottom_nav_height());
+#else
     if (touch_bar && lv_obj_is_valid(touch_bar)) {
         rssi_meter_set_bottom_reserved(track_meter, lv_obj_get_height(touch_bar));
     }
+#endif
     /* Only the Back button is meaningful while tracking. */
     if (scroll_up_btn && lv_obj_is_valid(scroll_up_btn)) lv_obj_add_flag(scroll_up_btn, LV_OBJ_FLAG_HIDDEN);
     if (scroll_down_btn && lv_obj_is_valid(scroll_down_btn)) lv_obj_add_flag(scroll_down_btn, LV_OBJ_FLAG_HIDDEN);

@@ -1851,6 +1851,45 @@ void keyboard_view_set_initial_text(const char *text) {
     }
 }
 
+static void keyboard_relayout(void) {
+    /* Preserve caller callbacks, typed text and key mode across orientation
+     * relayout; a plain destroy/create would lose the callback and make Done
+     * fall back to terminal command execution. */
+    KeyboardSubmitCallback saved_submit = submit_callback;
+    KeyboardImmediateCallback saved_immediate = immediate_callback;
+    char saved_buffer[sizeof(input_buffer)];
+    memcpy(saved_buffer, input_buffer, sizeof(saved_buffer));
+    int saved_len = input_len;
+    bool saved_symbols = is_symbols_mode;
+    bool saved_sym2 = kb_sym2;
+    bool saved_caps = is_caps;
+    bool saved_capslock = is_capslock;
+    int saved_cursor_row = cursor_row;
+    int saved_cursor_col = cursor_col;
+
+    keyboard_destroy();
+    keyboard_create();
+
+    submit_callback = saved_submit;
+    immediate_callback = saved_immediate;
+    memcpy(input_buffer, saved_buffer, sizeof(input_buffer));
+    input_len = saved_len;
+    is_symbols_mode = saved_symbols;
+    kb_sym2 = saved_sym2;
+    is_caps = saved_caps;
+    is_capslock = saved_capslock;
+    cursor_row = saved_cursor_row;
+    cursor_col = saved_cursor_col;
+    if (input_label) update_input_label();
+#if defined(CONFIG_USE_TOUCHSCREEN) || defined(CONFIG_USE_JOYSTICK)
+    if (root) {
+        recreate_keyboard_buttons();
+        update_key_labels();
+        apply_selection_highlight();
+    }
+#endif
+}
+
 void keyboard_view_set_return_view(View *view) {
     /* Compatibility no-op. Done and Exit both pop the keyboard route. */
     (void)view;
@@ -1860,6 +1899,7 @@ View keyboard_view = {
     .root = NULL,
     .create = keyboard_create,
     .destroy = keyboard_destroy,
+    .relayout = keyboard_relayout,
     .input_callback = handle_hardware_button_press_keyboard,
     .name = "Keyboard Screen",
     .get_hardwareinput_callback = get_keyboard_callback

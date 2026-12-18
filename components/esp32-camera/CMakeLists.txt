@@ -78,6 +78,6 @@ idf_component_register(
   SRCS ${srcs}
   INCLUDE_DIRS ${include_dirs}
   PRIV_INCLUDE_DIRS ${priv_include_dirs}
-  REQUIRES driver esp_driver_ledc esp_driver_gpio esp_driver_i2c esp_driver_dma esp_hal_dma esp_hal_clock
+  REQUIRES driver esp_driver_ledc esp_driver_gpio esp_driver_i2c esp_driver_dma esp_hal_dma esp_hal_clock esp_mm
   PRIV_REQUIRES ${priv_requires}
 )

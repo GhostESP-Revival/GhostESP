@@ -59,10 +59,24 @@ typedef struct View {
   lv_obj_t *root;
   void (*create)(void);
   void (*destroy)(void);
+  /* Optional explicit relayout contract for runtime orientation changes:
+   * rebuild the widget tree for the current LV_HOR_RES/LV_VER_RES while
+   * preserving the view's logical state. When NULL, the display manager falls
+   * back to a guarded destroy/create cycle with the relayout flag set. */
+  void (*relayout)(void);
+  /* Optional: return true while an active capture/download/job must not be
+   * interrupted by an Auto Flip rebuild. The rotation request stays pending
+   * and is retried until this returns false. */
+  bool (*rotation_busy)(void);
   const char *name;
   void (*get_hardwareinput_callback)(void **callback);
   void (*input_callback)(InputEvent *);
 } View;
+
+/* True while display_manager is applying an orientation change. Views can use
+ * this instead of router-history heuristics to distinguish a relayout rebuild
+ * from a fresh navigation entry. */
+bool display_manager_is_orientation_relayout(void);
 
 typedef struct {
   View *current_view;

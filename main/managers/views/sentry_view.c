@@ -892,7 +892,7 @@ static void sentry_track_cb(lv_event_t *event) {
         toast_show("Track failed", TOAST_ERROR);
         return;
     }
-    rssi_meter_set_bottom_reserved(s_meter, gui_touch_bar_height());
+    rssi_meter_set_bottom_reserved(s_meter, gui_bottom_nav_height());
 }
 
 static void open_detail(void) {
@@ -905,7 +905,7 @@ static void open_detail(void) {
 
     detail = detail_view_create(root_container, s_detail->tag);
     if (!detail) return;
-    detail_view_set_bottom_reserved(detail, gui_touch_bar_height());
+    detail_view_set_bottom_reserved(detail, gui_bottom_nav_height());
 
     char vendor[64];
     snprintf(vendor, sizeof(vendor), "%s", s_detail->vendor[0] ? s_detail->vendor : "Unknown");
@@ -1454,10 +1454,16 @@ static void get_sentry_callback(void **callback) {
     }
 }
 
+static bool sentry_monitor_rotation_busy(void) {
+    return s_flock_started || s_ble_started || s_dual_phase || s_phase_ble ||
+           s_meter != NULL;
+}
+
 static View sentry_monitor_view = {
     .root = NULL,
     .create = sentry_monitor_create,
     .destroy = sentry_monitor_destroy,
+    .rotation_busy = sentry_monitor_rotation_busy,
     .input_callback = sentry_input_callback,
     .name = "SentryView",
     .get_hardwareinput_callback = get_sentry_callback

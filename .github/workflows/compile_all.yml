@@ -88,14 +88,15 @@ jobs:
           - { name: "Cardputer ADV",           idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.cardputeradv",                   zip_name: "CardputerADV.zip", ota: true, board_key: "Cardputer ADV" }
           - { name: "Rabbit-Labs Poltergeist", idf_target: "esp32c5", sdkconfig_file: "configs/sdkconfig.poltergeist",                    zip_name: "Poltergeist.zip" }
           - { name: "Banshee C5",              idf_target: "esp32c5", sdkconfig_file: "configs/sdkconfig.somethingsomething",             zip_name: "Banshee_C5.zip", board_key: "somethingsomething" }
-          - { name: "Banshee Lite C5",         idf_target: "esp32c5", sdkconfig_file: "configs/sdkconfig.banshee_lite_c5",              zip_name: "Banshee_Lite_C5.zip", board_key: "somethingsomething" }
-          - { name: "Banshee Lite S3",         idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.Banshee_lite_s3",              zip_name: "Banshee_Lite_S3.zip", board_key: "somethingsomething2" }
+          - { name: "Banshee Lite C5",         idf_target: "esp32c5", sdkconfig_file: "configs/sdkconfig.banshee-lc5",                   zip_name: "Banshee_Lite_C5.zip", board_key: "somethingsomething" }
+          - { name: "Banshee Lite S3",         idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.banshee-ls3",                   zip_name: "Banshee_Lite_S3.zip", board_key: "somethingsomething2" }
           - { name: "Banshee S3",              idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.somethingsomething2",            zip_name: "Banshee_S3.zip", ota: true, board_key: "somethingsomething2" }
           - { name: "FeberisPro",              idf_target: "esp32",   sdkconfig_file: "configs/sdkconfig.feberispro",                     zip_name: "FeberisPro.zip" }
           - { name: "ACE C5",                  idf_target: "esp32c5", sdkconfig_file: "configs/sdkconfig.ACE_C5",                         zip_name: "ACE_C5.zip" }
           - { name: "NM-CYD-C5",               idf_target: "esp32c5", sdkconfig_file: "configs/sdkconfig.NM-CYD-C5",                     zip_name: "NM-CYD-C5.zip", ota: true, board_key: "NM-CYD-C5" }
           - { name: "ACE S3",                  idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.ACE_S3",                         zip_name: "ACE_S3.zip" }
           - { name: "XIAO_S3_Sense",           idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.xiao_esp32s3_sense",              zip_name: "XIAO_S3_Sense.zip", ota: true, board_key: "xiao_esp32s3_sense" }
+          - { name: "GhostCam",                idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.ghostcam",                         zip_name: "GhostCam.zip", ota: true, board_key: "ghostcam" }
           - { name: "XIAO_S3",                 idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.xiao_esp32s3",                    zip_name: "XIAO_S3.zip", ota: true, board_key: "xiao_esp32s3" }
           - { name: "M5Stack CoreS3-SE",        idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.m5cores3se",                    zip_name: "M5Stack_CoreS3-SE.zip" }
           - { name: "M5Stack AtomS3R",          idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.atoms3r",                      zip_name: "M5Stack_AtomS3R.zip" }

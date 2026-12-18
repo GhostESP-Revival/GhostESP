@@ -480,16 +480,24 @@ void accelerometer_create(void) {
 
     int sw = LV_HOR_RES;
     int sh = LV_VER_RES - GUI_STATUS_BAR_HEIGHT;
-    int arc_size = LV_MIN(sw, sh) - 20;
-    int gauge_shift = -15;
-#ifdef CONFIG_IS_ATOMS3R
+    int arc_size;
+    int gauge_shift;
+#if defined(CONFIG_IS_ATOMS3R)
     // Keep the compact gauge inside the content area on the 128px display.
     arc_size = 48;
     gauge_shift = -12;
 #else
-    if (arc_size < 80) arc_size = 80;
-#endif
+    /* Reserve a band for the five bottom readout labels (including the home
+     * safe area); in landscape the old fixed 220px gauge reached into that
+     * band and overlapped the text. */
+    const int label_band_h = GUI_HOME_SAFE_H + 74;
+    int usable_h = sh - label_band_h;
+    if (usable_h < 42) usable_h = 42;
+    arc_size = LV_MIN(sw - 20, usable_h - 2);
+    if (arc_size < 40) arc_size = 40;
     if (arc_size > 220) arc_size = 220;
+    gauge_shift = (usable_h / 2) - (sh / 2);
+#endif
 
     gauge_cx = sw / 2;
     gauge_cy = sh / 2 + gauge_shift;

@@ -58,6 +58,8 @@ lv_obj_t *detail_view_get_selected_obj(detail_view_t *dv);
 
 void detail_view_refresh_styles(detail_view_t *dv);
 
+void detail_view_relayout(detail_view_t *dv);
+
 #ifdef __cplusplus
 }
 #endif

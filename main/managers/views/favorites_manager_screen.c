@@ -631,7 +631,7 @@ static void fav_update_scroll_buttons(void) {
 #endif
 
 void favorites_manager_create(void) {
-    const int touch_bar_h = gui_touch_bar_height();
+    const int touch_bar_h = gui_bottom_nav_height();
     // Match the options-style screens (SubGHz/NFC): themed transparent root,
     // status-bar title comes from the options view itself.
     uint8_t theme = settings_get_menu_theme(&G_Settings);

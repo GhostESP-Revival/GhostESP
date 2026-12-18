@@ -70,6 +70,7 @@ struct detail_view_t {
     detail_info_item_t *info_items;
     int info_capacity;
     lv_coord_t content_h;
+    lv_coord_t bottom_reserved;
     lv_coord_t item_radius;
     bool compact_layout;
     detail_nav_region_t nav_region;
@@ -1283,9 +1284,98 @@ void detail_view_set_bottom_reserved(detail_view_t *dv, lv_coord_t reserved_h) {
 
     lv_coord_t content_h = LV_VER_RES - GUI_STATUS_BAR_H - reserved_h;
     if (content_h < 60) content_h = 60;
+    dv->bottom_reserved = reserved_h;
     dv->content_h = content_h;
     lv_obj_set_height(dv->container, content_h);
     detail_view_sync_info_canvas(dv);
+}
+
+/* Recompute a live detail view's geometry for the current display orientation
+ * without discarding its rows or their callbacks. */
+void detail_view_relayout(detail_view_t *dv) {
+    if (!dv) return;
+
+    int w = LV_HOR_RES;
+    int h = LV_VER_RES;
+    bool small = (w <= 240 || h <= 240);
+    dv->compact_layout = detail_view_should_use_compact_layout(w, h);
+    dv->btn_h = dv->compact_layout ? 20 : (small ? 28 : GUI_CONTROL_H);
+    bool rounded = get_menu_rounded();
+    dv->item_radius = (!dv->compact_layout && rounded) ? GUI_RADIUS_SM : 0;
+
+    lv_coord_t content_w = LV_MIN(w, GUI_CONTENT_MAX_W);
+    lv_coord_t content_h = h - GUI_STATUS_BAR_H - dv->bottom_reserved;
+    if (content_h < 60) content_h = 60;
+    dv->content_h = content_h;
+
+    lv_color_t bg, surface, surface_alt, text, accent;
+    get_theme_colors(&bg, &surface, &surface_alt, &text, &accent);
+
+    if (dv->backdrop && lv_obj_is_valid(dv->backdrop)) {
+        lv_obj_set_size(dv->backdrop, w, h);
+        lv_obj_set_pos(dv->backdrop, 0, 0);
+        lv_obj_set_style_bg_color(dv->backdrop, bg, 0);
+    }
+    if (dv->container && lv_obj_is_valid(dv->container)) {
+        lv_obj_set_size(dv->container, content_w, content_h);
+        lv_obj_align(dv->container, LV_ALIGN_TOP_MID, 0, GUI_STATUS_BAR_H);
+        lv_obj_set_style_bg_color(dv->container, bg, 0);
+    }
+
+    for (int i = 0; i < dv->count; i++) {
+        lv_obj_t *obj = dv->rows[i].obj;
+        if (!obj || !lv_obj_is_valid(obj)) continue;
+        switch (dv->rows[i].type) {
+        case DETAIL_ROW_ACTION: {
+            lv_obj_set_height(obj, get_action_row_height(dv));
+            const lv_font_t *font = get_item_font(dv);
+            uint32_t child_cnt = lv_obj_get_child_cnt(obj);
+            for (uint32_t c = 0; c < child_cnt; c++) {
+                lv_obj_t *child = lv_obj_get_child(obj, (int32_t)c);
+                if (child && lv_obj_get_user_data(child)) {
+                    lv_obj_set_style_text_font(child, font, 0);
+                    lv_obj_set_style_text_color(child, text, 0);
+                }
+            }
+            break;
+        }
+        case DETAIL_ROW_HEADER: {
+            lv_obj_set_height(obj, dv->btn_h);
+            lv_obj_t *lbl = lv_obj_get_child(obj, 0);
+            if (lbl) {
+                const lv_font_t *font = dv->compact_layout
+                    ? accessibility_get_font_small()
+                    : ((dv->btn_h <= 40) ? accessibility_get_font_body() : accessibility_get_font_title());
+                lv_obj_set_style_text_font(lbl, font, 0);
+                lv_obj_set_style_text_color(lbl, text, 0);
+            }
+            break;
+        }
+        case DETAIL_ROW_DIVIDER:
+            lv_obj_set_height(obj, dv->compact_layout ? 2 : 1);
+            break;
+        case DETAIL_ROW_INFO:
+        default:
+            break;
+        }
+    }
+
+    detail_view_refresh_styles(dv);
+    if (dv->info_panel && lv_obj_is_valid(dv->info_panel)) {
+        lv_obj_set_style_pad_top(dv->info_panel, dv->compact_layout ? 0 : 1, 0);
+        lv_obj_set_style_pad_bottom(dv->info_panel, dv->compact_layout ? 1 : 4, 0);
+    }
+    if (dv->action_list && lv_obj_is_valid(dv->action_list)) {
+        lv_coord_t action_pad_v = dv->compact_layout ? 1 : GUI_SAFEAREA_VER;
+        lv_obj_set_style_pad_bottom(dv->action_list, action_pad_v + GUI_HOME_SAFE_H, 0);
+    }
+    if (dv->backdrop && lv_obj_is_valid(dv->backdrop)) {
+        lv_obj_move_foreground(dv->backdrop);
+    }
+    if (dv->container && lv_obj_is_valid(dv->container)) {
+        lv_obj_move_foreground(dv->container);
+        lv_obj_update_layout(dv->container);
+    }
 }
 
 lv_obj_t *detail_view_get_list(detail_view_t *dv) {

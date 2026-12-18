@@ -264,6 +264,11 @@ if(CONFIG_HAS_BADUSB OR CONFIG_HAS_BADBLE)
     list(APPEND sources "${CMAKE_SOURCE_DIR}/main/managers/hid_script_parser.c")
 endif()
 
+# The requirements pass sees the target before it sees CONFIG_GHOSTCAM.
+if(idf_target STREQUAL "esp32s3")
+    list(APPEND required_components esp_driver_tsens)
+endif()
+
 # Add motion detector manager when camera is enabled (S3 only)
 if(CONFIG_HAS_CAMERA)
     list(APPEND sources "${CMAKE_SOURCE_DIR}/main/managers/motion_detector_manager.c")

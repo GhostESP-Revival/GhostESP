@@ -32,6 +32,8 @@
 static const char *TAG = "usb_msc";
 
 static bool s_active = false;
+static bool s_jit_mounted = false;
+static bool s_jit_display_suspended = false;
 static tinyusb_msc_storage_handle_t s_storage_handle = NULL;
 
 static const tusb_desc_device_t msc_device_descriptor = {
@@ -211,7 +213,28 @@ esp_err_t usb_msc_start(void) {
         glog("USB SD: board wires the SD card to GPIO19/20 (USB PHY), unsupported\n");
         return ESP_ERR_NOT_SUPPORTED;
     }
-    if (!sd_card_manager.is_initialized || sd_card_manager.card == NULL) {
+    if (!sd_card_manager.is_initialized) {
+        if (!sd_card_needs_jit_mount()) {
+            glog("USB SD: no SD card mounted\n");
+            return ESP_ERR_INVALID_STATE;
+        }
+        s_jit_display_suspended = false;
+        if (!sd_card_jit_begin(&s_jit_display_suspended, false) ||
+            !sd_card_manager.is_initialized || sd_card_manager.card == NULL) {
+            sd_card_jit_end(s_jit_display_suspended);
+            s_jit_display_suspended = false;
+            glog("USB SD: no SD card mounted\n");
+            return ESP_ERR_INVALID_STATE;
+        }
+        s_jit_mounted = true;
+    }
+
+    if (sd_card_manager.card == NULL) {
+        if (s_jit_mounted) {
+            sd_card_jit_end(s_jit_display_suspended);
+            s_jit_mounted = false;
+            s_jit_display_suspended = false;
+        }
         glog("USB SD: no SD card mounted\n");
         return ESP_ERR_INVALID_STATE;
     }
@@ -219,13 +242,23 @@ esp_err_t usb_msc_start(void) {
     esp_err_t ret = sd_card_suspend_for_usb_msc(NULL);
     if (ret != ESP_OK) {
         glog("USB SD: failed to claim SD card: %s\n", esp_err_to_name(ret));
+        if (s_jit_mounted) {
+            sd_card_jit_end(s_jit_display_suspended);
+            s_jit_mounted = false;
+            s_jit_display_suspended = false;
+        }
         return ret;
     }
 
     ret = usb_msc_install();
     if (ret != ESP_OK) {
         glog("USB SD: TinyUSB install failed: %s\n", esp_err_to_name(ret));
-        sd_card_resume_from_usb_msc();
+        (void)sd_card_resume_from_usb_msc();
+        if (s_jit_mounted) {
+            sd_card_jit_end(s_jit_display_suspended);
+            s_jit_mounted = false;
+            s_jit_display_suspended = false;
+        }
         return ret;
     }
 
@@ -255,9 +288,19 @@ esp_err_t usb_msc_stop(void) {
     esp_err_t ret = sd_card_resume_from_usb_msc();
     if (ret != ESP_OK) {
         glog("USB SD: card remount failed: %s (power cycle will restore it)\n", esp_err_to_name(ret));
+        if (s_jit_mounted) {
+            sd_card_jit_end(s_jit_display_suspended);
+            s_jit_mounted = false;
+            s_jit_display_suspended = false;
+        }
         return ret;
     }
-    glog("USB SD: passthrough stopped, card remounted\n");
+    if (s_jit_mounted) {
+        sd_card_jit_end(s_jit_display_suspended);
+        s_jit_mounted = false;
+        s_jit_display_suspended = false;
+    }
+    glog("USB SD: passthrough stopped, card unmounted for JIT use\n");
     return ESP_OK;
 }
 
