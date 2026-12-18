@@ -24,6 +24,7 @@
             <span class="status-pill-label" id="comm-status">GhostLink</span>
           </span>
         </div>
+        <a class="btn ghost" id="camera-link" href="/camera" target="_blank" rel="noopener" style="text-decoration:none" aria-label="Open camera page" hidden>Camera</a>
         <button class="btn ghost" data-refresh aria-label="Refresh all">Refresh</button>
       </div>
     </header>
@@ -125,11 +126,7 @@
                     <input type="checkbox" id="ghostcam-led-enabled">
                     <span class="switch-track"><span class="switch-thumb"></span></span>
                   </span>
-                  <span><strong>GPIO7 LED</strong><small>RAM-only control; SD access temporarily takes the pin.</small></span>
-                </label>
-                <label class="ghostcam-brightness" for="ghostcam-led-brightness">
-                  <span><strong>Brightness</strong><output id="ghostcam-led-brightness-value">100%</output></span>
-                  <input type="range" id="ghostcam-led-brightness" min="0" max="100" step="1" value="100">
+                  <span><strong>GPIO7 LED / Flash</strong><small>Stays on until toggled; SD access briefly takes the shared pin.</small></span>
                 </label>
               </div>
             </div>

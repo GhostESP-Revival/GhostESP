@@ -272,8 +272,7 @@ function buildBadUsb() {
     runCommand(CMD.settingsReset('badusb').cmd, { onComplete: () => setTimeout(badusbLoadSettings, 700) });
   });
 
-  // First paint
-  badusbRefreshScripts(false);
+  // showPage loads the list on demand. Opening the dashboard must not mount SD.
 }
 
 function updateBadUsbStatus(text, dotClass) {
@@ -648,10 +647,15 @@ function renderDashboardGhostLink() {
 function renderDashboardSd() {
   const st = state.sdStorage;
   if (st && st.total) {
-    $('dash-sd-status').textContent = 'Mounted';
+    $('dash-sd-status').textContent = state.ghostcam.supported ? 'Last checked' : 'Mounted';
     $('dash-sd-status').className = 'dash-card-sub good';
     $('dash-sd-path').textContent = state.currentPath || '/mnt';
     $('dash-sd-used').textContent = `${formatBytes(st.used)} / ${formatBytes(st.total)}`;
+    return;
+  }
+  if (state.ghostcam.supported) {
+    $('dash-sd-status').textContent = 'Open Files to check';
+    $('dash-sd-status').className = 'dash-card-sub';
     return;
   }
   const sdRows =parseKeyValueBlock(sourceOutput(state.logs), /SD\s*Status/i, null);
@@ -690,12 +694,9 @@ function renderGhostcam() {
     ? `${(Number(battery.voltage_mv) / 1000).toFixed(2)} V` : '-';
   $('ghostcam-battery-charge').textContent = batteryAvailable
     ? (battery.charging ? 'Charging' : 'Not detected') : '-';
-  $('ghostcam-led-state').textContent = led.enabled
-    ? `On (${Number(led.brightness)}%)` : 'Off';
+  $('ghostcam-led-state').textContent = led.sd_active
+    ? 'SD busy' : led.enabled ? 'On' : 'Off';
   $('ghostcam-led-enabled').checked = !!led.enabled;
-  const brightness = $('ghostcam-led-brightness');
-  if (brightness && document.activeElement !== brightness) brightness.value = String(Number(led.brightness) || 0);
-  $('ghostcam-led-brightness-value').textContent = `${Number(led.brightness) || 0}%`;
 }
 
 function renderDashboardFeatures() {
@@ -1349,18 +1350,29 @@ function bindSettingsTabs() {
 }
 
 /* ======================== API & DATA ======================== */
+function refreshVisibleFiles() {
+  // GhostCam shares its SD clock with the LED. Background listings would
+  // take over that pin and probe the card while the camera is streaming.
+  if ($('page-files').classList.contains('active') ||
+      (state.ghostcamProbed && !state.ghostcam.supported)) {
+    return loadFiles(false);
+  }
+}
+
 async function refreshAll() {
   const refreshBtn = document.querySelector('[data-refresh]');
   setLoading(refreshBtn, true);
   try {
     const [settingsResult, commResult, logsResult] = await Promise.allSettled([loadSettings(), loadCommStatus(), refreshLogs(false)]);
-    loadFiles(false).catch(() => {});
     if ([settingsResult, commResult, logsResult].some(result => result.status === 'rejected')) {
       throw new Error('core API unavailable');
     }
     $('api-dot').className = 'dot good';
     $('api-status').textContent = 'Connected';
-    loadGhostcam().catch(() => {});
+    loadGhostcam().then(() => {
+      renderDashboardSd();
+      return refreshVisibleFiles();
+    }).catch(() => {});
     renderDashboard();
   } catch (e) {
     $('api-dot').className = 'dot bad';
@@ -1417,6 +1429,7 @@ async function loadSettings() {
 
 async function loadGhostcam() {
   if (state.ghostcamProbed && !state.ghostcam.supported) return;
+  const seq = state.ghostcamLedSeq || 0;
 
   let batteryRes;
   let ledRes;
@@ -1426,19 +1439,20 @@ async function loadGhostcam() {
       api('/api/led', { cache: 'no-store' }),
     ]);
   } catch (e) {
+    // A network error tells us nothing about the board. Retry on the next poll.
+    return;
+  }
+  if (batteryRes.status === 404 && ledRes.status === 404) {
     state.ghostcamProbed = true;
     state.ghostcam.supported = false;
     renderGhostcam();
     return;
   }
-  if (!batteryRes.ok || !ledRes.ok) {
-    state.ghostcamProbed = true;
-    state.ghostcam.supported = false;
-    renderGhostcam();
-    return;
-  }
+  if (!batteryRes.ok || !ledRes.ok) return;
   const battery = await batteryRes.json();
   const led = await ledRes.json();
+  /* A periodic refresh must not overwrite a newer LED toggle result. */
+  if ((state.ghostcamLedSeq || 0) !== seq) return;
   state.ghostcam = {
     supported: !!(battery.supported || led.supported),
     battery,
@@ -1449,6 +1463,7 @@ async function loadGhostcam() {
 }
 
 async function setGhostcamLed(patch) {
+  state.ghostcamLedSeq = (state.ghostcamLedSeq || 0) + 1;
   const res = await api('/api/led', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
@@ -1689,7 +1704,7 @@ function startReconnectWatch() {
         localStorage.removeItem('ghost_v2_pending_command');
         renderLogs();
         renderActiveFeatureView();
-        await Promise.allSettled([loadSettings(), loadCommStatus(), loadFiles(false)]);
+        await Promise.allSettled([loadSettings(), loadCommStatus(), refreshVisibleFiles()]);
         state.dashboardAutoPopulated = false;
         populateDashboardIfStale();
         toast('Reconnected and recovered logs', 'good');
@@ -1971,15 +1986,6 @@ function bindEvents() {
       loadGhostcam().catch(() => {});
     });
   });
-  $('ghostcam-led-brightness')?.addEventListener('input', e => {
-    $('ghostcam-led-brightness-value').textContent = `${e.target.value}%`;
-  });
-  $('ghostcam-led-brightness')?.addEventListener('change', e => {
-    setGhostcamLed({ brightness: parseInt(e.target.value, 10) }).catch(e => {
-      toast(e.message, 'bad');
-      loadGhostcam().catch(() => {});
-    });
-  });
   $('comm-send-btn').addEventListener('click', () => {
     const cmd = $('comm-input').value.trim();
     if (cmd) {
@@ -2106,10 +2112,22 @@ function recoverPendingCommand() {
 }
 
 /* ======================== INIT ======================== */
+async function probeCameraLink() {
+  const link = $('camera-link');
+  if (!link) return;
+  try {
+    const res = await fetch('/camera/status', { cache: 'no-store' });
+    link.hidden = !res.ok;
+  } catch (_) {
+    link.hidden = true;
+  }
+}
+
 function init() {
   buildShell();
   bindEvents();
   recoverPendingCommand();
+  probeCameraLink();
   refreshAll().catch(() => {
     $('api-dot').className = 'dot bad';
     $('api-status').textContent = 'Disconnected';

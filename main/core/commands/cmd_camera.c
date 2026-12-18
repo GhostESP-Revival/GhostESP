@@ -133,6 +133,8 @@ void handle_camerastream_cmd(int argc, char **argv) {
         glog("  camerastream quality <1-100>    - Set JPEG quality\n");
         glog("  camerastream resolution <name>  - Set resolution\n");
         glog("  camerastream fps <1-30>         - Set target FPS\n");
+        glog("  camerastream vflip <on|off>     - Flip image vertically\n");
+        glog("  camerastream mirror <on|off>    - Mirror image horizontally\n");
         glog("  Resolutions: QQVGA QVGA VGA SVGA XGA SXGA UXGA\n");
         return;
     }
@@ -153,6 +155,8 @@ void handle_camerastream_cmd(int argc, char **argv) {
         glog("  Quality:    %d\n", st.quality);
         glog("  Resolution: %d (config)\n", st.frame_size);
         glog("  Target FPS: %d\n", st.fps_target);
+        glog("  Vertical Flip: %s\n", st.vflip ? "on" : "off");
+        glog("  Horizontal Mirror: %s\n", st.hmirror ? "on" : "off");
         glog("  PSRAM:      %s\n", st.using_psram ? "YES" : "NO");
         glog("  Client:     %s\n", st.client_count > 0 ? "connected" : "none");
         glog("  Frames:     %d\n", st.frames_sent);
@@ -174,6 +178,18 @@ void handle_camerastream_cmd(int argc, char **argv) {
             return;
         }
         camera_stream_set_fps(atoi(argv[2]));
+    } else if (strcmp(argv[1], "vflip") == 0) {
+        if (argc < 3) {
+            glog("Usage: camerastream vflip <on|off>\n");
+            return;
+        }
+        camera_stream_set_vflip(strcmp(argv[2], "on") == 0 || strcmp(argv[2], "1") == 0);
+    } else if (strcmp(argv[1], "mirror") == 0 || strcmp(argv[1], "hmirror") == 0) {
+        if (argc < 3) {
+            glog("Usage: camerastream mirror <on|off>\n");
+            return;
+        }
+        camera_stream_set_hmirror(strcmp(argv[2], "on") == 0 || strcmp(argv[2], "1") == 0);
     } else {
         glog("Unknown camerastream command: %s\n", argv[1]);
     }

@@ -16,6 +16,9 @@
 #include <string.h>
 #include <stdalign.h>
 #include "esp_heap_caps.h"
+#include "esp_cache.h"
+#include "hal/cache_hal.h"
+#include "hal/cache_ll.h"
 #include "ll_cam.h"
 #include "cam_hal.h"
 
@@ -36,7 +39,14 @@
 #if CONFIG_CAMERA_TASK_STACK_SIZE
 #define CAM_TASK_STACK             CONFIG_CAMERA_TASK_STACK_SIZE
 #else
-#define CAM_TASK_STACK             (2*1024)
+#define CAM_TASK_STACK             (4*1024)
+#endif
+/* The camera task parses DMA events and logs frame overflows. Keep a safe
+ * floor so a 2 KB menuconfig default cannot overflow during a stalled or
+ * noisy stream. */
+#if CAM_TASK_STACK < (4*1024)
+#undef CAM_TASK_STACK
+#define CAM_TASK_STACK (4*1024)
 #endif
 
 static const char *TAG = "cam_hal";
@@ -45,31 +55,58 @@ static cam_obj_t *cam_obj = NULL;
 static const uint32_t JPEG_SOI_MARKER = 0xFFD8FF;  // written in little-endian for esp32
 static const uint16_t JPEG_EOI_MARKER = 0xD9FF;  // written in little-endian for esp32
 
+/* Keep malformed/truncated camera frames from flooding the serial log. */
+static void cam_warn_throttled(uint16_t *counter, const char *message)
+{
+    if (counter == NULL || message == NULL) return;
+    if (++(*counter) == 1) {
+        ESP_LOGW(TAG, "%s", message);
+    } else if ((*counter % 100) == 0) {
+        ESP_LOGW(TAG, "%s (%u misses)", message, (unsigned)*counter);
+    }
+    if (*counter == 10000) *counter = 1;
+}
+
 static int cam_verify_jpeg_soi(const uint8_t *inbuf, uint32_t length)
 {
-    for (uint32_t i = 0; i < length; i++) {
+    if (inbuf == NULL || length < 3) return -1;
+    for (uint32_t i = 0; i <= length - 3; i++) {
         if (memcmp(&inbuf[i], &JPEG_SOI_MARKER, 3) == 0) {
             //ESP_LOGW(TAG, "SOI: %d", (int) i);
             return i;
         }
     }
-    ESP_LOGW(TAG, "NO-SOI");
     return -1;
 }
 
 static int cam_verify_jpeg_eoi(const uint8_t *inbuf, uint32_t length)
 {
-    int offset = -1;
-    uint8_t *dptr = (uint8_t *)inbuf + length - 2;
-    while (dptr > inbuf) {
-        if (memcmp(dptr, &JPEG_EOI_MARKER, 2) == 0) {
-            offset = dptr - inbuf;
-            //ESP_LOGW(TAG, "EOI: %d", length - (offset + 2));
-            return offset;
+    if (inbuf == NULL || length < sizeof(JPEG_EOI_MARKER)) return -1;
+    const uint8_t *dptr = inbuf + length - sizeof(JPEG_EOI_MARKER);
+    for (;;) {
+        if (memcmp(dptr, &JPEG_EOI_MARKER, sizeof(JPEG_EOI_MARKER)) == 0) {
+            return (int)(dptr - inbuf);
         }
+        if (dptr == inbuf) break;
         dptr--;
     }
     return -1;
+}
+
+/* GDMA writes directly into the PSRAM frame buffer in psram_mode and bypasses
+ * the CPU data cache. Invalidate the corresponding cache lines before the CPU
+ * validates SOI/EOI or hands the frame to the application. */
+static void cam_invalidate_psram_cache(void *addr, size_t len)
+{
+    if (!addr || len == 0) return;
+    size_t line = esp_cache_get_line_size_by_addr(addr);
+    if (line == 0) return;
+    uintptr_t start = (uintptr_t)addr & ~(uintptr_t)(line - 1);
+    size_t total = len + ((uintptr_t)addr - start);
+    total = (total + line - 1) & ~(size_t)(line - 1);
+    (void)esp_cache_msync((void *)start, total,
+                          ESP_CACHE_MSYNC_FLAG_DIR_M2C |
+                          ESP_CACHE_MSYNC_FLAG_INVALIDATE);
 }
 
 static bool cam_get_next_frame(int * frame_pos)
@@ -145,8 +182,11 @@ static void cam_task(void *arg)
                 if (cam_event == CAM_IN_SUC_EOF_EVENT) {
                     if(!cam_obj->psram_mode){
                         if (cam_obj->fb_size < (frame_buffer_event->len + pixels_per_dma)) {
-                            ESP_LOGW(TAG, "FB-OVF");
+                            static uint16_t warn_fb_ovf_cnt = 0;
+                            cam_warn_throttled(&warn_fb_ovf_cnt, "FB-OVF");
                             ll_cam_stop(cam_obj);
+                            // Discard this partial frame instead of queueing it at VSYNC.
+                            cam_obj->state = CAM_STATE_IDLE;
                             DBG_PIN_SET(0);
                             continue;
                         }
@@ -154,11 +194,33 @@ static void cam_task(void *arg)
                             &frame_buffer_event->buf[frame_buffer_event->len],
                             &cam_obj->dma_buffer[(cnt % cam_obj->dma_half_buffer_cnt) * cam_obj->dma_half_buffer_size],
                             cam_obj->dma_half_buffer_size);
-                    }
-                    //Check for JPEG SOI in the first buffer. stop if not found
-                    if (cam_obj->jpeg_mode && cnt == 0 && cam_verify_jpeg_soi(frame_buffer_event->buf, frame_buffer_event->len) != 0) {
+                    } else if (cam_obj->jpeg_mode &&
+                               cnt + 1 >= (int)cam_obj->frame_copy_cnt) {
+                        /* The descriptor ring wraps at the end of the frame
+                         * buffer. Drop the frame before a wrapped JPEG can be
+                         * handed to the application. */
+                        static uint16_t warn_dma_ovf_cnt = 0;
+                        cam_warn_throttled(&warn_dma_ovf_cnt, "DMA overflow");
                         ll_cam_stop(cam_obj);
                         cam_obj->state = CAM_STATE_IDLE;
+                        DBG_PIN_SET(0);
+                        continue;
+                    }
+                    //Check for JPEG SOI in the first buffer. stop if not found
+                    uint32_t soi_check_len = cam_obj->psram_mode
+                                                 ? cam_obj->dma_half_buffer_size
+                                                 : frame_buffer_event->len;
+                    if (cam_obj->psram_mode && cam_obj->jpeg_mode && cnt == 0) {
+                        cam_invalidate_psram_cache(frame_buffer_event->buf, soi_check_len);
+                    }
+                    if (cam_obj->jpeg_mode && cnt == 0 &&
+                        cam_verify_jpeg_soi(frame_buffer_event->buf, soi_check_len) != 0) {
+                        static uint16_t warn_soi_cnt = 0;
+                        cam_warn_throttled(&warn_soi_cnt, "NO-SOI");
+                        ll_cam_stop(cam_obj);
+                        cam_obj->state = CAM_STATE_IDLE;
+                        DBG_PIN_SET(0);
+                        continue;
                     }
                     cnt++;
 
@@ -166,7 +228,8 @@ static void cam_task(void *arg)
                     //DBG_PIN_SET(1);
                     ll_cam_stop(cam_obj);
 
-                    if (cnt || !cam_obj->jpeg_mode || cam_obj->psram_mode) {
+                    if (cnt || !cam_obj->jpeg_mode ||
+                        (cam_obj->psram_mode && !cam_obj->jpeg_mode)) {
                         if (cam_obj->jpeg_mode) {
                             if (!cam_obj->psram_mode) {
                                 if (cam_obj->fb_size < (frame_buffer_event->len + pixels_per_dma)) {
@@ -187,6 +250,9 @@ static void cam_task(void *arg)
                         if (cam_obj->psram_mode) {
                             if (cam_obj->jpeg_mode) {
                                 frame_buffer_event->len = cnt * cam_obj->dma_half_buffer_size;
+                                if (frame_buffer_event->len > cam_obj->fb_size) {
+                                    frame_buffer_event->len = cam_obj->fb_size;
+                                }
                             } else {
                                 frame_buffer_event->len = cam_obj->recv_size;
                             }
@@ -256,8 +322,22 @@ static esp_err_t cam_dma_config(const camera_config_t *config)
         return ESP_FAIL;
     }
 
+#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_IDF_TARGET_ESP32S3)
+    /* QQVGA detection copies completed chunks into the frame buffer.
+     * Keep four chunks in the circular DMA ring (15 KiB on OV3660) so
+     * restarting the detector doesn't require a contiguous 30 KiB block. */
+    if (!cam_obj->psram_mode && config->pixel_format == PIXFORMAT_GRAYSCALE &&
+        config->frame_size == FRAMESIZE_QQVGA && cam_obj->dma_half_buffer_cnt > 4) {
+        cam_obj->dma_half_buffer_cnt = 4;
+        cam_obj->dma_buffer_size = cam_obj->dma_half_buffer_cnt * cam_obj->dma_half_buffer_size;
+    }
+#endif
+
     cam_obj->dma_node_cnt = (cam_obj->dma_buffer_size) / cam_obj->dma_node_buffer_size; // Number of DMA nodes
     cam_obj->frame_copy_cnt = cam_obj->recv_size / cam_obj->dma_half_buffer_size; // Number of interrupted copies, ping-pong copy
+    if (cam_obj->psram_mode) {
+        cam_obj->frame_copy_cnt++;
+    }
 
     ESP_LOGI(TAG, "buffer_size: %d, half_buffer_size: %d, node_buffer_size: %d, node_cnt: %d, total_cnt: %d",
              (int) cam_obj->dma_buffer_size, (int) cam_obj->dma_half_buffer_size, (int) cam_obj->dma_node_buffer_size,
@@ -269,13 +349,25 @@ static esp_err_t cam_dma_config(const camera_config_t *config)
     cam_obj->frames = (cam_frame_t *)heap_caps_aligned_calloc(alignof(cam_frame_t), 1, cam_obj->frame_cnt * sizeof(cam_frame_t), MALLOC_CAP_DEFAULT);
     CAM_CHECK(cam_obj->frames != NULL, "frames malloc failed", ESP_FAIL);
 
-    uint8_t dma_align = 0;
+    size_t dma_align = 0;
     size_t fb_size = cam_obj->fb_size;
     if (cam_obj->psram_mode) {
         dma_align = ll_cam_get_dma_align(cam_obj);
+        /* Cache invalidation is line-granular and drops dirty lines. A frame
+         * buffer that only shares a line with the heap header before it can
+         * corrupt the allocator (and any PSRAM-backed lwIP data next to it),
+         * so make the DMA base cache-line aligned and leave a line of slack
+         * for rounding the invalidated range up. */
+        size_t cache_align = cache_hal_get_cache_line_size(CACHE_LL_LEVEL_EXT_MEM, CACHE_TYPE_DATA);
+        if (cache_align > dma_align) {
+            dma_align = cache_align;
+        }
         if (cam_obj->fb_size < cam_obj->recv_size) {
             fb_size = cam_obj->recv_size;
         }
+        /* One extra DMA block lets the hardware finish the final partial
+         * transfer without wrapping over the beginning of the frame. */
+        fb_size += cam_obj->dma_half_buffer_size;
     }
 
     /* Allocate memory for frame buffer */
@@ -301,7 +393,8 @@ static esp_err_t cam_dma_config(const camera_config_t *config)
         CAM_CHECK(cam_obj->frames[x].fb.buf != NULL, "frame buffer malloc failed", ESP_FAIL);
         if (cam_obj->psram_mode) {
             //align PSRAM buffer. TODO: save the offset so proper address can be freed later
-            cam_obj->frames[x].fb_offset = dma_align - ((uint32_t)cam_obj->frames[x].fb.buf & (dma_align - 1));
+            uintptr_t misalign = (uintptr_t)cam_obj->frames[x].fb.buf & (dma_align - 1);
+            cam_obj->frames[x].fb_offset = misalign ? (dma_align - misalign) : 0;
             cam_obj->frames[x].fb.buf += cam_obj->frames[x].fb_offset;
             ESP_LOGI(TAG, "Frame[%d]: Offset: %u, Addr: 0x%08X", x, cam_obj->frames[x].fb_offset, (unsigned) cam_obj->frames[x].fb.buf);
             cam_obj->frames[x].dma = allocate_dma_descriptors(cam_obj->dma_node_cnt, cam_obj->dma_node_buffer_size, cam_obj->frames[x].fb.buf);
@@ -364,17 +457,25 @@ esp_err_t cam_config(const camera_config_t *config, framesize_t frame_size, uint
     ret = ll_cam_set_sample_mode(cam_obj, (pixformat_t)config->pixel_format, config->xclk_freq_hz, sensor_pid);
 
     cam_obj->jpeg_mode = config->pixel_format == PIXFORMAT_JPEG;
-#if CONFIG_IDF_TARGET_ESP32
+    /* Keep the LCD_CAM/GDMA bounce buffer in internal SRAM and let cam_task
+     * copy completed blocks into the PSRAM frame buffer. Direct GDMA writes
+     * into PSRAM are an experimental path that loses bytes under load on
+     * ESP32-S3, producing corrupt JPEGs (vibrant color artifacts). PSRAM is
+     * still used for the large frame buffers, just not for the live DMA
+     * target. */
     cam_obj->psram_mode = false;
-#else
-    cam_obj->psram_mode = (config->xclk_freq_hz == 16000000);
-#endif
     cam_obj->frame_cnt = config->fb_count;
     cam_obj->width = resolution[frame_size].width;
     cam_obj->height = resolution[frame_size].height;
 
     if(cam_obj->jpeg_mode){
-        cam_obj->recv_size = cam_obj->width * cam_obj->height / 5;
+        /* JPEG size is content-dependent. The old width*height/5 estimate
+         * overflows on detailed scenes and at higher JPEG qualities, which
+         * showed up as FB-OVF/NO-EOI and truncated frames. PSRAM has room for
+         * a conservative half-frame budget; DRAM fallback keeps the old
+         * tighter estimate to protect internal RAM. */
+        size_t jpeg_divisor = (config->fb_location == CAMERA_FB_IN_PSRAM) ? 2 : 5;
+        cam_obj->recv_size = cam_obj->width * cam_obj->height / jpeg_divisor;
         cam_obj->fb_size = cam_obj->recv_size;
     } else {
         cam_obj->recv_size = cam_obj->width * cam_obj->height * cam_obj->in_bytes_per_pixel;
@@ -473,46 +574,65 @@ camera_fb_t *cam_take(TickType_t timeout)
 {
     camera_fb_t *dma_buffer = NULL;
     TickType_t start = xTaskGetTickCount();
-    xQueueReceive(cam_obj->frame_buffer_queue, (void *)&dma_buffer, timeout);
+    static uint16_t warn_eoi_cnt = 0;
+    static uint16_t warn_null_cnt = 0;
+
 #if CONFIG_IDF_TARGET_ESP32S3
-    // Currently (22.01.2024) there is a bug in ESP-IDF v5.2, that causes
-    // GDMA to fall into a strange state if it is running while WiFi STA is connecting.
-    // This code tries to reset GDMA if frame is not received, to try and help with
-    // this case. It is possible to have some side effects too, though none come to mind
-    if (!dma_buffer) {
-        ll_cam_dma_reset(cam_obj);
-        xQueueReceive(cam_obj->frame_buffer_queue, (void *)&dma_buffer, timeout);
-    }
+    uint16_t dma_reset_counter = 0;
 #endif
-    if (dma_buffer) {
-        if(cam_obj->jpeg_mode){
+
+    /* Iterative receive loop: a run of malformed frames must not grow the
+     * caller's stack (the HTTP stream handler used to overflow this way). */
+    for (;;) {
+        TickType_t elapsed = xTaskGetTickCount() - start;
+        if (elapsed >= timeout) {
+            cam_warn_throttled(&warn_null_cnt, "Failed to get frame: timeout");
+            return NULL;
+        }
+        TickType_t remaining = timeout - elapsed;
+        dma_buffer = NULL;
+        if (xQueueReceive(cam_obj->frame_buffer_queue, (void *)&dma_buffer, remaining) != pdTRUE) {
+            continue;
+        }
+#if CONFIG_IDF_TARGET_ESP32S3
+        /* Work around a GDMA freeze that can happen when Wi-Fi starts. */
+        if (dma_buffer == NULL) {
+            if (dma_reset_counter < 3) {
+                ll_cam_dma_reset(cam_obj);
+                dma_reset_counter++;
+            } else {
+                cam_warn_throttled(&warn_null_cnt, "Unexpected NULL frame");
+                vTaskDelay(1);
+            }
+            continue;
+        }
+#else
+        if (dma_buffer == NULL) {
+            cam_warn_throttled(&warn_null_cnt, "Unexpected NULL frame");
+            continue;
+        }
+#endif
+        if (cam_obj->psram_mode) {
+            cam_invalidate_psram_cache(dma_buffer->buf, dma_buffer->len);
+        }
+        if (cam_obj->jpeg_mode) {
             // find the end marker for JPEG. Data after that can be discarded
             int offset_e = cam_verify_jpeg_eoi(dma_buffer->buf, dma_buffer->len);
             if (offset_e >= 0) {
                 // adjust buffer length
                 dma_buffer->len = offset_e + sizeof(JPEG_EOI_MARKER);
                 return dma_buffer;
-            } else {
-                ESP_LOGW(TAG, "NO-EOI");
-                cam_give(dma_buffer);
-                TickType_t ticks_spent = xTaskGetTickCount() - start;
-                if (ticks_spent >= timeout) {
-                    return NULL; /* We are out of time */
-                }
-                return cam_take(timeout - ticks_spent);//recurse!!!!
             }
-        } else if(cam_obj->psram_mode && cam_obj->in_bytes_per_pixel != cam_obj->fb_bytes_per_pixel){
+            cam_warn_throttled(&warn_eoi_cnt, "NO-EOI");
+            cam_give(dma_buffer);
+            continue;
+        } else if (cam_obj->psram_mode &&
+                   cam_obj->in_bytes_per_pixel != cam_obj->fb_bytes_per_pixel) {
             //currently this is used only for YUV to GRAYSCALE
             dma_buffer->len = ll_cam_memcpy(cam_obj, dma_buffer->buf, dma_buffer->buf, dma_buffer->len);
         }
         return dma_buffer;
-    } else {
-        ESP_LOGW(TAG, "Failed to get the frame on time!");
-// #if CONFIG_IDF_TARGET_ESP32S3
-//         ll_cam_dma_print_state(cam_obj);
-// #endif
     }
-    return NULL;
 }
 
 void cam_give(camera_fb_t *dma_buffer)

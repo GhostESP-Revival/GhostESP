@@ -54,6 +54,10 @@ static SemaphoreHandle_t s_sd_jit_mutex = NULL;
 static uint32_t s_sd_jit_mount_depth = 0;
 static bool s_sd_jit_display_suspended = false;
 static bool s_ghostcam_sd_config_loaded = false;
+/* GhostCam JIT-mounts the card for every SD operation. Creating the default
+ * directory tree on every mount caused dozens of FAT reads/writes while the
+ * camera was streaming; do it once after the boot mount succeeds. */
+static bool s_ghostcam_dirs_ensured = false;
 
 // Track SPI bus ownership locally so cleanup only frees a bus SD initialized
 // itself, while still clearing reused-host bookkeeping on unmount/failure.
@@ -89,6 +93,19 @@ static void sd_spi_release_cs_pin(void) {
 #if defined(CONFIG_USING_SPI)
   int cs_pin = sd_card_manager.spi_cs_pin;
   if (cs_pin >= 0 && cs_pin < 64) esp_gpio_revoke(1ULL << cs_pin);
+#endif
+}
+
+/* After a JIT unmount or failed mount the SDSPI slot teardown leaves CS as an
+ * input. Drive it back high (deselected) as a plain GPIO so an inserted card
+ * cannot be left selected between mounts. GhostCam uses CS only for SD. */
+static void sd_spi_park_cs_high(void) {
+#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_USING_SPI)
+  int cs_pin = sd_card_manager.spi_cs_pin;
+  if (!GPIO_IS_VALID_OUTPUT_GPIO(cs_pin)) return;
+  // Preload HIGH before re-enabling the output after IDF's input-only cleanup.
+  gpio_set_level((gpio_num_t)cs_pin, 1);
+  gpio_set_direction((gpio_num_t)cs_pin, GPIO_MODE_OUTPUT);
 #endif
 }
 
@@ -367,12 +384,12 @@ static int sd_spi_host_id(void) {
 #endif
 }
 
-static esp_err_t sd_card_prepare_shared_spi_card(void) {
+static esp_err_t sd_card_prepare_shared_spi_card(int host_id) {
 #if defined(CONFIG_USING_SPI)
   if (!is_shared_display_sd_spi()) return ESP_OK;
 
-  gpio_set_direction(sd_card_manager.spi_cs_pin, GPIO_MODE_OUTPUT);
   gpio_set_level(sd_card_manager.spi_cs_pin, 1);
+  gpio_set_direction(sd_card_manager.spi_cs_pin, GPIO_MODE_OUTPUT);
 #ifdef CONFIG_LV_DISP_SPI_CS
   gpio_set_level(CONFIG_LV_DISP_SPI_CS, 1);
 #endif
@@ -387,7 +404,7 @@ static esp_err_t sd_card_prepare_shared_spi_card(void) {
       .queue_size = 1,
   };
   spi_device_handle_t clock_device = NULL;
-  esp_err_t ret = spi_bus_add_device(sd_spi_host_id(), &devcfg, &clock_device);
+  esp_err_t ret = spi_bus_add_device(host_id, &devcfg, &clock_device);
   if (ret != ESP_OK) return ret;
 
   uint8_t idle_clocks[20];
@@ -414,25 +431,82 @@ static esp_err_t sd_card_mount_spi_with_retry(
   // user-friendly summary at the end instead - the raw spam was generating
   // bogus bug reports for the normal "no card inserted" case.
   esp_log_level_t prev_vfs = esp_log_level_get("vfs_fat_sdmmc");
+  esp_log_level_t prev_init = esp_log_level_get("sdmmc_init");
+  esp_log_level_t prev_host = esp_log_level_get("sdspi_host");
   esp_log_level_set("vfs_fat_sdmmc", ESP_LOG_NONE);
-  for (int attempt = 1; attempt <= 3; ++attempt) {
-    esp_err_t prepare_ret = sd_card_prepare_shared_spi_card();
+  esp_log_level_set("sdmmc_init", ESP_LOG_DEBUG);
+  esp_log_level_set("sdspi_host", ESP_LOG_DEBUG);
+  if (slot_config) {
+    ESP_LOGW(TAG, "SD mount: %s host_slot=%d cs=%d clk=%d miso=%d mosi=%d",
+             sd_spi_host_name(slot_config->host_id), (int)host->slot, (int)slot_config->gpio_cs,
+             (int)sd_card_manager.spi_clk_pin,
+             (int)sd_card_manager.spi_miso_pin,
+             (int)sd_card_manager.spi_mosi_pin);
+  }
+#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_USING_SPI)
+  /* The probe always starts at 400 kHz. The selected limit only matters
+   * after the card responds and the driver changes speed. */
+  static int s_ghostcam_sd_freq_khz = 4000;
+  static const int ghostcam_freq_candidates[] = {4000, 1000};
+  const int candidate_count = (int)(sizeof(ghostcam_freq_candidates) /
+                                    sizeof(ghostcam_freq_candidates[0]));
+  int start_idx = 0;
+  for (int i = 0; i < candidate_count; ++i) {
+    if (ghostcam_freq_candidates[i] == s_ghostcam_sd_freq_khz) {
+      start_idx = i;
+      break;
+    }
+  }
+  const int max_attempts = 5;
+#else
+  const int max_attempts = 3;
+#endif
+  for (int attempt = 1; attempt <= max_attempts; ++attempt) {
+#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_USING_SPI)
+    int attempt_freq_khz = ghostcam_freq_candidates[
+        (start_idx + attempt - 1) % candidate_count];
+    host->max_freq_khz = attempt_freq_khz;
+    ESP_LOGI(TAG, "SD mount attempt %d/%d: probe %d kHz, max %d kHz",
+             attempt, max_attempts, SDMMC_FREQ_PROBING, attempt_freq_khz);
+#endif
+    // Only shared displays require the extra clock transaction. SDSPI
+    // supplies the normal idle clocks before CMD0 on a dedicated bus.
+    esp_err_t prepare_ret = sd_card_prepare_shared_spi_card(host->slot);
     if (prepare_ret != ESP_OK) {
       ESP_LOGW(TAG, "Shared SPI SD idle clocks failed: %s", esp_err_to_name(prepare_ret));
     }
     sd_card_manager.card = NULL;
     ret = esp_vfs_fat_sdspi_mount("/mnt", host, slot_config, mount_config,
                                   &sd_card_manager.card);
-    if (ret == ESP_OK) break;
-    ESP_LOGD(TAG, "SD mount attempt %d/3 failed: %s", attempt, esp_err_to_name(ret));
-    if (attempt < 3) vTaskDelay(pdMS_TO_TICKS(100));
+    if (ret == ESP_OK) {
+#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_USING_SPI)
+      s_ghostcam_sd_freq_khz = attempt_freq_khz;
+      ESP_LOGI(TAG, "SD mounted with max clock %d kHz", attempt_freq_khz);
+#endif
+      break;
+    }
+    /* sdspi_host_init_slot() reserves the CS pin as an output. The IDF 6.x
+     * slot cleanup configures it back as an input but does not revoke that
+     * reservation, so release it before the next attempt (and before any
+     * other peripheral can claim the pin). */
+#if defined(CONFIG_USING_SPI)
+    if (slot_config && slot_config->gpio_cs != GPIO_NUM_NC) {
+        esp_gpio_revoke(1ULL << (unsigned)slot_config->gpio_cs);
+        sd_spi_park_cs_high();
+    }
+#endif
+    ESP_LOGW(TAG, "SD mount attempt %d/%d failed: %s (0x%x)",
+             attempt, max_attempts, esp_err_to_name(ret), (unsigned)ret);
+    if (attempt < max_attempts) vTaskDelay(pdMS_TO_TICKS(100 * attempt));
   }
   esp_log_level_set("vfs_fat_sdmmc", prev_vfs);
+  esp_log_level_set("sdmmc_init", prev_init);
+  esp_log_level_set("sdspi_host", prev_host);
   if (ret != ESP_OK) {
     bool no_card = (ret == ESP_ERR_TIMEOUT);
-    ESP_LOGW(TAG, "No SD card detected after 3 attempts (%s)%s",
-             esp_err_to_name(ret),
-             no_card ? " - insert a card and reboot to enable SD features" : "");
+    ESP_LOGW(TAG, "No SD card detected after %d attempts (%s)%s",
+             max_attempts, esp_err_to_name(ret),
+             no_card ? " - power-cycle the board and reseat the card to reset it" : "");
   }
   return ret;
 }
@@ -464,6 +538,7 @@ static int choose_free_s3_sd_spi_host(const spi_bus_config_t *bus_config, int dm
 #if defined(CONFIG_WITH_ETHERNET) || defined(CONFIG_HAS_NRF24)
   int preferred_hosts[] = { SPI2_HOST, SPI3_HOST };
 #else
+  // Match the SPI3 host used by the original GhostCam JIT mount path.
   int preferred_hosts[] = { SPI3_HOST, SPI2_HOST };
 #endif
 
@@ -683,14 +758,15 @@ esp_err_t sd_card_init(void) {
     return ESP_ERR_INVALID_STATE;
   }
 
-  /* GhostCam shares GPIO7 between the LED and SD SPI clock. Keep
-   * explicit init calls JIT as well, rather than leaving the LED detached from
-   * a permanently mounted card. */
+  /* GhostCam's user LED shares the SD SPI clock pin (GPIO7). Keep explicit
+   * init calls JIT as well, releasing GPIO7 to SDSPI while the card is
+   * mounted and restoring the LED afterwards. */
   if (ghostcam_manager_is_supported()) {
     bool display_was_suspended = false;
     ret = sd_card_mount_for_flush(&display_was_suspended);
     if (ret == ESP_OK) {
       ret = sd_card_setup_directory_structure();
+      if (ret == ESP_OK) s_ghostcam_dirs_ensured = true;
       sd_card_unmount_after_flush(display_was_suspended);
     }
     return ret;
@@ -1007,6 +1083,8 @@ esp_err_t sd_card_init(void) {
   host.max_freq_khz = sd_card_c5_max_freq_khz();
 #elif defined(CONFIG_SHARED_TFT_SD_SPI)
   host.max_freq_khz = 4000;       /* more reliable init on shared SPI bus boards */
+#elif defined(CONFIG_GHOSTCAM)
+  host.max_freq_khz = 4000;
 #endif
   /* select spi host slot for target */
   host.slot = sd_spi_host_id();
@@ -1280,7 +1358,12 @@ esp_err_t sd_card_mount_for_flush(bool *display_was_suspended) {
 
   bool ghostcam_sd_claimed = false;
   if (ghostcam_manager_is_supported()) {
-    ghostcam_manager_sd_mount_begin();
+    sd_spi_park_cs_high();
+    esp_err_t claim_ret = ghostcam_manager_sd_mount_begin();
+    if (claim_ret != ESP_OK) {
+      xSemaphoreGiveRecursive(jit_mutex);
+      return claim_ret;
+    }
     ghostcam_sd_claimed = true;
   }
 
@@ -1295,6 +1378,8 @@ esp_err_t sd_card_mount_for_flush(bool *display_was_suspended) {
   host.slot = sd_spi_host_id();
 #if defined(CONFIG_IDF_TARGET_ESP32C5)
   host.max_freq_khz = sd_card_c5_max_freq_khz();
+#elif defined(CONFIG_GHOSTCAM)
+  host.max_freq_khz = 4000;
 #endif
 
   spi_bus_config_t bus_config = {
@@ -1317,19 +1402,37 @@ esp_err_t sd_card_mount_for_flush(bool *display_was_suspended) {
 
   if (!s_spi_bus_initialized) {
     int host_id = sd_spi_host_id();
-    esp_err_t bus_ret = spi_bus_initialize(host_id, &bus_config, dmabus);
-    if (bus_ret != ESP_OK && bus_ret != ESP_ERR_INVALID_STATE) {
-      if (display_was_suspended && *display_was_suspended) display_spi_resume_after_sd();
-      if (ghostcam_sd_claimed) ghostcam_manager_sd_mount_end();
-      xSemaphoreGiveRecursive(jit_mutex);
-      return bus_ret;
-    }
-    if (bus_ret == ESP_OK) {
-      sd_spi_bus_track(host_id, true);
-    } else {
-      sd_spi_bus_track(host_id, false);
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+    if (!is_shared_display_sd_spi()) {
+      /* Use the same free-host selection as the normal SD init path so S3
+       * boards can fall back from SPI3 to SPI2 if needed. */
+      host_id = choose_free_s3_sd_spi_host(&bus_config, dmabus);
+      if (host_id < 0) {
+        if (display_was_suspended && *display_was_suspended) display_spi_resume_after_sd();
+        if (ghostcam_sd_claimed) ghostcam_manager_sd_mount_end();
+        xSemaphoreGiveRecursive(jit_mutex);
+        return ESP_ERR_INVALID_STATE;
+      }
+      host.slot = host_id;
+    } else
+#endif
+    {
+      esp_err_t bus_ret = spi_bus_initialize(host_id, &bus_config, dmabus);
+      if (bus_ret != ESP_OK && bus_ret != ESP_ERR_INVALID_STATE) {
+        if (display_was_suspended && *display_was_suspended) display_spi_resume_after_sd();
+        if (ghostcam_sd_claimed) ghostcam_manager_sd_mount_end();
+        xSemaphoreGiveRecursive(jit_mutex);
+        return bus_ret;
+      }
+      if (bus_ret == ESP_OK) {
+        sd_spi_bus_track(host_id, true);
+      } else {
+        sd_spi_bus_track(host_id, false);
+      }
     }
   }
+  int active_host = (s_spi_host_id >= 0) ? s_spi_host_id : host.slot;
+  host.slot = active_host;
 
   esp_vfs_fat_sdmmc_mount_config_t mount_config = {
       .format_if_mount_failed = false,
@@ -1344,7 +1447,7 @@ esp_err_t sd_card_mount_for_flush(bool *display_was_suspended) {
 #else
   slot_config.gpio_cs = sd_card_manager.spi_cs_pin;
 #endif
-  slot_config.host_id = sd_spi_host_id();
+  slot_config.host_id = active_host;
 
   esp_err_t ret = sd_card_mount_spi_with_retry(&host, &slot_config, &mount_config);
   if (ret != ESP_OK) {
@@ -1360,7 +1463,9 @@ esp_err_t sd_card_mount_for_flush(bool *display_was_suspended) {
   s_mount_type = MOUNT_SPI;
   s_sd_jit_mount_depth = 1;
   s_sd_jit_display_suspended = display_was_suspended && *display_was_suspended;
-  sd_card_update_cached_stats();
+  // FAT free-space queries may scan the allocation table. The file browser
+  // obtains fresh stats itself, so avoid this work on every camera write.
+  if (!ghostcam_sd_claimed || !s_cached_stats.valid) sd_card_update_cached_stats();
   s_next_unmount_tick = xTaskGetTickCount() + pdMS_TO_TICKS(300);
   status_display_show_status("SD Active");
   xSemaphoreGiveRecursive(jit_mutex);
@@ -1446,11 +1551,18 @@ bool sd_card_jit_begin(bool *display_was_suspended, bool ensure_dirs) {
         return false;
     }
 
-    if (ensure_dirs) {
+    bool ghostcam = ghostcam_manager_is_supported();
+    if (ensure_dirs && (!ghostcam || !s_ghostcam_dirs_ensured)) {
         esp_err_t dir_err = sd_card_setup_directory_structure();
         if (dir_err != ESP_OK) {
             ESP_LOGW(TAG, "sd_card_jit_begin: setup_directory_structure failed: %s",
                      esp_err_to_name(dir_err));
+            if (ghostcam) {
+                sd_card_unmount_after_flush(display_was_suspended && *display_was_suspended);
+                return false;
+            }
+        } else if (ghostcam) {
+            s_ghostcam_dirs_ensured = true;
         }
     }
 
@@ -1464,9 +1576,8 @@ void sd_card_jit_end(bool display_was_suspended) {
     sd_card_unmount_after_flush(display_was_suspended);
 }
 
-/* GhostCam shares GPIO7 between the LED and the SD clock, so the storage
- * helpers below mount on demand and release the pin again when the call
- * finishes. This keeps direct sd_card_* callers working even when they do not
+/* GhostCam's LED shares the SD clock pin, so the storage helpers below
+ * mount on demand and release the pin again when the call finishes. This keeps direct sd_card_* callers working even when they do not
  * wrap a whole multi-step operation in sd_card_jit_begin/end. Existing JIT
  * scopes already have the card mounted, so the guard becomes a no-op there.
  * Restricted to GhostCam so other JIT boards keep their existing timing. */
@@ -1483,7 +1594,7 @@ static bool sd_card_auto_jit_begin(sd_card_auto_jit_guard_t *guard) {
     }
     if (s_msc_owns_sd) return false;
     /* Even when another caller already has the card mounted, take a nested
-     * JIT reference so a concurrent unmount cannot release GPIO7 mid-operation. */
+     * JIT reference so a concurrent unmount cannot release the shared pin mid-operation. */
     if (sd_card_mount_for_flush(&guard->display_was_suspended) != ESP_OK) return false;
     guard->mounted_here = true;
     return true;
@@ -1537,6 +1648,7 @@ void sd_card_unmount_with_context(sd_unmount_context_t context) {
   if (sd_card_manager.is_initialized) {
     esp_vfs_fat_sdcard_unmount("/mnt", sd_card_manager.card);
     sd_spi_release_cs_pin();
+    sd_spi_park_cs_high();
     if (s_mount_type == MOUNT_SPI && !sd_keep_spi_bus_for_board()) {
       sd_spi_bus_release_if_tracked();
     }
@@ -1578,6 +1690,7 @@ void sd_card_unmount_with_context(sd_unmount_context_t context) {
   if (sd_card_manager.is_initialized) {
     esp_vfs_fat_sdcard_unmount("/mnt", sd_card_manager.card);
     sd_spi_release_cs_pin();
+    sd_spi_park_cs_high();
     if (!sd_keep_spi_bus_for_board()) {
       sd_spi_bus_release_if_tracked();
     }
@@ -1897,6 +2010,9 @@ static esp_err_t sd_card_setup_directory_structure_locked(void) {
   const char *comics_dir = SD_DIR_COMICS;
   const char *themes_dir = SD_DIR_THEMES;
   const char *active_theme_dir = SD_DIR_THEMES "/active";
+#if defined(CONFIG_HAS_CAMERA)
+  const char *camera_dir = SD_GHOSTESP_ROOT "/camera";
+#endif
   const char *evil_portal_dir = SD_GHOSTESP_ROOT "/evil_portal";
   const char *evil_portal_portals_dir = SD_GHOSTESP_ROOT "/evil_portal/portals";
   const char *universals_dir = SD_GHOSTESP_ROOT "/infrared/universals";
@@ -2016,6 +2132,11 @@ static esp_err_t sd_card_setup_directory_structure_locked(void) {
   if (ret != ESP_OK) return ret;
 #endif
 
+#if defined(CONFIG_HAS_CAMERA)
+  ret = ensure_sd_dir_exists(camera_dir);
+  if (ret != ESP_OK) return ret;
+#endif
+
   return ESP_OK;
 }
 
@@ -2118,6 +2239,17 @@ nvs_write_error:
 }
 
 esp_err_t sd_card_load_config() {
+#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_USING_SPI)
+  /* Start from the XIAO ESP32S3 Sense board profile, then honor any SD pin
+   * overrides saved in NVS exactly like the normal board config does. Some
+   * Sense revisions route CS to a different pad (R11/R12), and the working
+   * xiao_esp32s3_sense build uses the same NVS override path. */
+  sd_card_manager.spi_cs_pin = CONFIG_SD_SPI_CS_PIN;
+  sd_card_manager.spi_clk_pin = CONFIG_SD_SPI_CLK_PIN;
+  sd_card_manager.spi_miso_pin = CONFIG_SD_SPI_MISO_PIN;
+  sd_card_manager.spi_mosi_pin = CONFIG_SD_SPI_MOSI_PIN;
+  printf("GhostCam SD wiring defaults loaded from board profile.\n");
+#endif
 #if defined(CONFIG_CROWPANEL_ADVANCED_P4)
   // CrowPanel wiring is fixed on the PCB. Do not let generic saved pin values
   // obscure or override the board profile selected at build time.

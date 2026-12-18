@@ -841,7 +841,7 @@ input[type="checkbox"] {
 .ghostcam-card { margin-bottom: 14px; }
 .ghostcam-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(220px, .8fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   margin-top: 14px;
   padding-top: 14px;

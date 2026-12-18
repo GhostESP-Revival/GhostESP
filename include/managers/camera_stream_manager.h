@@ -14,6 +14,8 @@ typedef struct {
     bool using_psram;
     int client_count;
     int frames_sent;
+    bool vflip;
+    bool hmirror;
 } CameraStreamState;
 
 void camera_stream_init(void);
@@ -22,9 +24,18 @@ void camera_stream_stop(void);
 void camera_stream_set_quality(int quality);
 void camera_stream_set_framesize(const char *name);
 void camera_stream_set_fps(int fps);
+void camera_stream_set_vflip(bool enabled);
+void camera_stream_set_hmirror(bool enabled);
 CameraStreamState camera_stream_get_state(void);
 esp_err_t camera_stream_page_handler(httpd_req_t *req);
 esp_err_t camera_stream_http_handler(httpd_req_t *req);
 esp_err_t camera_stream_api_handler(httpd_req_t *req);
+esp_err_t camera_stream_status_http_handler(httpd_req_t *req);
+esp_err_t camera_stream_snapshot_http_handler(httpd_req_t *req);
+esp_err_t camera_stream_motion_get_http_handler(httpd_req_t *req);
+esp_err_t camera_stream_motion_post_http_handler(httpd_req_t *req);
+esp_err_t camera_stream_wifi_status_http_handler(httpd_req_t *req);
+esp_err_t camera_stream_wifi_scan_http_handler(httpd_req_t *req);
+esp_err_t camera_stream_wifi_connect_http_handler(httpd_req_t *req);
 
 #endif

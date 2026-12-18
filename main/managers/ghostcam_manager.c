@@ -5,11 +5,11 @@
 #if defined(CONFIG_GHOSTCAM) && defined(CONFIG_IDF_TARGET_ESP32S3)
 
 #include "driver/gpio.h"
-#include "driver/ledc.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -17,13 +17,11 @@
 
 static const char *TAG = "ghostcam";
 
+/* GhostCam's attached LED is on GPIO7 (active high), shared with the microSD
+ * SPI clock (D8/SCK on the Sense expansion board). Only drive it when
+ * illumination is requested and the SD bus is idle. */
 #define GHOSTCAM_LED_GPIO GPIO_NUM_7
 #define GHOSTCAM_BATTERY_CHANNEL ADC_CHANNEL_0 /* GPIO1 on ESP32-S3 */
-#define GHOSTCAM_PWM_FREQ_HZ 5000
-#define GHOSTCAM_PWM_RESOLUTION LEDC_TIMER_10_BIT
-#define GHOSTCAM_PWM_TIMER LEDC_TIMER_3
-#define GHOSTCAM_PWM_CHANNEL LEDC_CHANNEL_7
-#define GHOSTCAM_PWM_MAX ((1U << 10) - 1U)
 #define GHOSTCAM_ADC_SAMPLES 8
 
 typedef struct {
@@ -48,13 +46,17 @@ static SemaphoreHandle_t s_mutex;
 static bool s_initialized;
 static bool s_led_enabled;
 static uint8_t s_led_brightness = 100;
-static bool s_ledc_ready;
-static bool s_led_attached;
+static bool s_led_owned;
 static bool s_sd_active;
+static bool s_flash_override_active;
+static bool s_flash_override_on;
+static esp_pm_lock_handle_t s_camera_pm_lock;
+static bool s_camera_power_active;
 
 static adc_oneshot_unit_handle_t s_adc_unit;
 static adc_cali_handle_t s_adc_cali;
 static bool s_adc_ready;
+static bool s_adc_attempted;
 static int s_filtered_mv = -1;
 
 bool ghostcam_manager_is_supported(void) {
@@ -81,42 +83,28 @@ static uint8_t ghostcam_voltage_to_percentage(int mv) {
     return s_soc_curve[count - 1].percentage;
 }
 
-static uint32_t ghostcam_led_duty_locked(void) {
-    if (!s_led_enabled) return 0;
-    return ((uint32_t)s_led_brightness * GHOSTCAM_PWM_MAX) / 100U;
+static bool ghostcam_led_should_be_on_locked(void) {
+    /* The shared pin is on/off only; brightness is kept for API compatibility
+     * but must not stop an explicit enable from lighting the LED. */
+    return s_flash_override_active ? s_flash_override_on : s_led_enabled;
 }
 
+/* With the LED off, leave the clock entirely to SPI. In particular, avoid
+ * resetting its mux or changing drive strength on every mount and status poll. */
 static esp_err_t ghostcam_apply_led_locked(void) {
-    if (!s_led_attached) return ESP_ERR_INVALID_STATE;
+    bool drive = !s_sd_active && ghostcam_led_should_be_on_locked();
+    if (drive == s_led_owned) return ESP_OK;
 
-    esp_err_t ret = ledc_set_duty(LEDC_LOW_SPEED_MODE,
-                                  GHOSTCAM_PWM_CHANNEL,
-                                  ghostcam_led_duty_locked());
-    if (ret != ESP_OK) return ret;
-    return ledc_update_duty(LEDC_LOW_SPEED_MODE, GHOSTCAM_PWM_CHANNEL);
-}
-
-static esp_err_t ghostcam_attach_led_locked(void) {
-    if (!s_ledc_ready) return ESP_ERR_NOT_SUPPORTED;
-    if (s_led_attached) return ghostcam_apply_led_locked();
-
-    ledc_channel_config_t channel_config = {
-        .gpio_num = GHOSTCAM_LED_GPIO,
-        .speed_mode = LEDC_LOW_SPEED_MODE,
-        .channel = GHOSTCAM_PWM_CHANNEL,
-        .intr_type = LEDC_INTR_DISABLE,
-        .timer_sel = GHOSTCAM_PWM_TIMER,
-        .duty = 0,
-        .hpoint = 0,
-    };
-    esp_err_t ret = ledc_channel_config(&channel_config);
-    if (ret != ESP_OK) return ret;
-
-    s_led_attached = true;
-    return ghostcam_apply_led_locked();
+    esp_err_t ret = gpio_set_level(GHOSTCAM_LED_GPIO, drive ? 1 : 0);
+    if (ret == ESP_OK) {
+        ret = gpio_set_direction(GHOSTCAM_LED_GPIO, drive ? GPIO_MODE_OUTPUT : GPIO_MODE_DISABLE);
+    }
+    if (ret == ESP_OK) s_led_owned = drive;
+    return ret;
 }
 
 static void ghostcam_init_adc(void) {
+    s_adc_attempted = true;
     adc_oneshot_unit_init_cfg_t unit_config = {
         .unit_id = ADC_UNIT_1,
     };
@@ -160,31 +148,56 @@ esp_err_t ghostcam_manager_init(void) {
     s_mutex = xSemaphoreCreateMutex();
     if (!s_mutex) return ESP_ERR_NO_MEM;
 
-    ledc_timer_config_t timer_config = {
-        .speed_mode = LEDC_LOW_SPEED_MODE,
-        .duty_resolution = GHOSTCAM_PWM_RESOLUTION,
-        .timer_num = GHOSTCAM_PWM_TIMER,
-        .freq_hz = GHOSTCAM_PWM_FREQ_HZ,
-        .clk_cfg = LEDC_AUTO_CLK,
-    };
-    esp_err_t led_ret = ledc_timer_config(&timer_config);
-    if (led_ret == ESP_OK) {
-        s_ledc_ready = true;
-        led_ret = ghostcam_attach_led_locked();
-    } else {
-        ESP_LOGW(TAG, "GPIO7 PWM timer init failed: %s", esp_err_to_name(led_ret));
-    }
-
-    ghostcam_init_adc();
     s_initialized = true;
     s_led_enabled = false;
     s_led_brightness = 100;
+    s_flash_override_active = false;
+    s_flash_override_on = false;
+    s_led_owned = false;
+    ghostcam_manager_power_init();
 
-    if (led_ret != ESP_OK) {
-        ESP_LOGW(TAG, "GPIO7 LED unavailable: %s", esp_err_to_name(led_ret));
-    }
-    ESP_LOGI(TAG, "GhostCam peripherals initialized (LED off, battery ADC GPIO1)");
+    ESP_LOGI(TAG, "GhostCam manager initialized (LED GPIO7 off, ADC lazy)");
     return ESP_OK;
+}
+
+void ghostcam_manager_power_init(void) {
+#ifdef CONFIG_PM_ENABLE
+    esp_pm_config_t pm_cfg = {
+        .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        .min_freq_mhz = 80,
+        .light_sleep_enable = false,
+    };
+    esp_err_t err = esp_pm_configure(&pm_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Camera power management config failed: %s", esp_err_to_name(err));
+        return;
+    }
+    err = esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "ghostcam_cam", &s_camera_pm_lock);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Camera PM lock create failed: %s", esp_err_to_name(err));
+        s_camera_pm_lock = NULL;
+        return;
+    }
+    ESP_LOGI(TAG, "CPU scaling enabled: %d MHz idle, %d MHz camera active",
+             80, CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);
+#endif
+}
+
+void ghostcam_manager_power_set_active(bool active) {
+#ifdef CONFIG_PM_ENABLE
+    if (!s_camera_pm_lock || active == s_camera_power_active) return;
+    if (active) {
+        if (esp_pm_lock_acquire(s_camera_pm_lock) == ESP_OK) {
+            s_camera_power_active = true;
+        }
+    } else {
+        if (esp_pm_lock_release(s_camera_pm_lock) == ESP_OK) {
+            s_camera_power_active = false;
+        }
+    }
+#else
+    (void)active;
+#endif
 }
 
 static bool ghostcam_read_battery_locked(ghostcam_battery_t *out) {
@@ -236,6 +249,7 @@ bool ghostcam_manager_get_battery(ghostcam_battery_t *out) {
 
     if (!ghostcam_manager_is_supported() || !s_initialized || !s_mutex) return false;
     if (xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE) return false;
+    if (!s_adc_ready && !s_adc_attempted) ghostcam_init_adc();
     bool available = ghostcam_read_battery_locked(out);
     xSemaphoreGive(s_mutex);
     return available;
@@ -265,29 +279,48 @@ esp_err_t ghostcam_manager_set_led(bool enabled, uint8_t brightness) {
 
     s_led_enabled = enabled;
     s_led_brightness = brightness;
-    esp_err_t ret = s_sd_active ? ESP_OK : ghostcam_attach_led_locked();
+    esp_err_t ret = ghostcam_apply_led_locked();
+    bool on = ghostcam_led_should_be_on_locked();
+    ESP_LOGI(TAG, "LED %s request: enabled=%d brightness=%u sd_active=%d override=%d/%d ret=%s -> %s",
+             enabled ? "on" : "off", enabled, (unsigned)brightness, s_sd_active,
+             s_flash_override_active, s_flash_override_on, esp_err_to_name(ret),
+             s_sd_active ? "deferred (SD owns GPIO7)" :
+             (on ? "GPIO7 HIGH (LED on)" : "GPIO7 released (LED off)"));
     xSemaphoreGive(s_mutex);
     return ret;
 }
 
-void ghostcam_manager_sd_mount_begin(void) {
-    if (!ghostcam_manager_is_supported()) return;
-    if (!s_mutex) {
-        gpio_reset_pin(GHOSTCAM_LED_GPIO);
-        return;
-    }
-    if (xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE) return;
+esp_err_t ghostcam_manager_set_flash_override(bool active, bool enabled) {
+    if (!ghostcam_manager_is_supported()) return ESP_ERR_NOT_SUPPORTED;
+    if (!s_initialized || !s_mutex) return ESP_ERR_INVALID_STATE;
+    if (xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE) return ESP_ERR_TIMEOUT;
 
+    s_flash_override_active = active;
+    s_flash_override_on = active && enabled;
+    esp_err_t ret = ghostcam_apply_led_locked();
+    ESP_LOGI(TAG, "Flash override active=%d on=%d sd_active=%d", active, enabled, s_sd_active);
+    xSemaphoreGive(s_mutex);
+    return ret;
+}
+
+esp_err_t ghostcam_manager_sd_mount_begin(void) {
+    // With no LED manager initialized, the pin has never been claimed.
+    if (!s_mutex) return ESP_OK;
+    if (xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE) return ESP_ERR_TIMEOUT;
+
+    esp_err_t ret = ESP_OK;
     if (!s_sd_active) {
-        if (s_led_attached) {
-            ledc_stop(LEDC_LOW_SPEED_MODE, GHOSTCAM_PWM_CHANNEL, 0);
-            s_led_attached = false;
-        }
-        gpio_reset_pin(GHOSTCAM_LED_GPIO);
-        gpio_set_direction(GHOSTCAM_LED_GPIO, GPIO_MODE_INPUT);
         s_sd_active = true;
+        ret = ghostcam_apply_led_locked();
+        if (ret != ESP_OK) {
+            s_sd_active = false;
+            ESP_LOGW(TAG, "LED release failed: %s", esp_err_to_name(ret));
+        } else {
+            ESP_LOGI(TAG, "SD owns GPIO7 (LED released)");
+        }
     }
     xSemaphoreGive(s_mutex);
+    return ret;
 }
 
 void ghostcam_manager_sd_mount_end(void) {
@@ -296,9 +329,11 @@ void ghostcam_manager_sd_mount_end(void) {
 
     if (s_sd_active) {
         s_sd_active = false;
-        esp_err_t ret = ghostcam_attach_led_locked();
+        esp_err_t ret = ghostcam_apply_led_locked();
         if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "GPIO7 LED restore failed: %s", esp_err_to_name(ret));
+            ESP_LOGW(TAG, "LED restore failed: %s", esp_err_to_name(ret));
+        } else {
+            ESP_LOGI(TAG, "SD released GPIO7, LED %s", s_led_owned ? "on" : "off");
         }
     }
     xSemaphoreGive(s_mutex);
@@ -335,7 +370,16 @@ esp_err_t ghostcam_manager_set_led(bool enabled, uint8_t brightness) {
     return ESP_ERR_NOT_SUPPORTED;
 }
 
-void ghostcam_manager_sd_mount_begin(void) {}
+esp_err_t ghostcam_manager_set_flash_override(bool active, bool enabled) {
+    (void)active;
+    (void)enabled;
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+void ghostcam_manager_power_init(void) {}
+void ghostcam_manager_power_set_active(bool active) { (void)active; }
+
+esp_err_t ghostcam_manager_sd_mount_begin(void) { return ESP_OK; }
 void ghostcam_manager_sd_mount_end(void) {}
 
 #endif

@@ -236,6 +236,7 @@ static esp_err_t api_led_post_handler(httpd_req_t *req) {
     while (body_len < req->content_len) {
         int received = httpd_req_recv(req, body + body_len,
                                       (size_t)req->content_len - body_len);
+        if (received == HTTPD_SOCK_ERR_TIMEOUT) continue;
         if (received <= 0) {
             return send_api_error(req, "400 Bad Request",
                                   "{\"error\":\"Failed to receive payload.\"}");
@@ -284,13 +285,17 @@ static esp_err_t api_led_post_handler(httpd_req_t *req) {
                               "{\"error\":\"Provide enabled or brightness.\"}");
     }
 
+    ESP_LOGI(TAG, "POST /api/led enabled=%d brightness=%u", enabled, (unsigned)brightness);
     esp_err_t ret = ghostcam_manager_set_led(enabled, brightness);
     if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "LED update failed: %s", esp_err_to_name(ret));
         return send_api_error(req, "500 Internal Server Error",
                               "{\"error\":\"Failed to update LED.\"}");
     }
 
     ghostcam_manager_get_led(&current);
+    ESP_LOGI(TAG, "/api/led response: enabled=%d sd_active=%d",
+             current.enabled, current.sd_active);
     cJSON *root = cJSON_CreateObject();
     if (!root) return send_json_response(req, NULL);
     cJSON_AddBoolToObject(root, "supported", true);
@@ -427,7 +432,7 @@ static esp_netif_t *netif = NULL;
 static bool mdns_freed = false;
 
 static httpd_config_t server_config;
-static httpd_uri_t uri_handlers[24];
+static httpd_uri_t uri_handlers[48];
 static int handler_count = 0;
 static bool config_loaded = false;
 
@@ -1718,25 +1723,25 @@ static esp_err_t api_command_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
-typedef struct {
-    httpd_req_t *req;
-    esp_err_t err;
-} api_log_stream_t;
-
-static bool api_logs_send_chunk(const char *data, size_t len, void *ctx) {
-    api_log_stream_t *stream = ctx;
-    stream->err = httpd_resp_send_chunk(stream->req, data, len);
-    return stream->err == ESP_OK;
-}
-
 // Handler for the shared terminal/WebUI history.
+// Copy each line under the terminal lock, then send it after releasing the
+// lock. Holding the terminal store lock across a socket send can deadlock
+// every glog() caller (including the WiFi event loop) if the client stalls.
 static esp_err_t api_logs_handler(httpd_req_t *req) {
     WEBUI_GUARD_OR_RETURN(req);
     httpd_resp_set_type(req, "text/plain");
-    api_log_stream_t stream = {.req = req, .err = ESP_OK};
-    if (!terminal_view_visit_history(api_logs_send_chunk, &stream)) {
-        ESP_LOGE(TAG, "Failed to stream logs: %s", esp_err_to_name(stream.err));
-        return stream.err == ESP_OK ? ESP_FAIL : stream.err;
+    size_t count = terminal_view_log_count();
+    char line[512];
+    for (size_t i = 0; i < count; i++) {
+        if (!terminal_view_log_get(i, line, sizeof(line))) continue;
+        size_t len = strlen(line);
+        if (len + 1 < sizeof(line)) {
+            line[len++] = '\n';
+            line[len] = '\0';
+        }
+        if (httpd_resp_send_chunk(req, line, len) != ESP_OK) {
+            return ESP_OK;
+        }
     }
     return httpd_resp_send_chunk(req, NULL, 0);
 }
@@ -2303,6 +2308,10 @@ static esp_err_t load_server_config(void) {
     server_config.stack_size = 6144;
     server_config.recv_wait_timeout = 10;
     server_config.send_wait_timeout = 10;
+    /* The camera page keeps one long-lived MJPEG socket open; if a browser
+     * also has polling connections open, purge the least-recently-used
+     * socket instead of refusing new /api/led or camera control requests. */
+    server_config.lru_purge_enable = true;
 
     handler_count = 0;
 
@@ -2339,8 +2348,15 @@ static esp_err_t load_server_config(void) {
 #endif
 #ifdef CONFIG_HAS_CAMERA
     ADD_URI_HANDLER("/camera", HTTP_GET, camera_stream_page_handler);
+    ADD_URI_HANDLER("/camera/status", HTTP_GET, camera_stream_status_http_handler);
+    ADD_URI_HANDLER("/camera/snapshot", HTTP_POST, camera_stream_snapshot_http_handler);
     ADD_URI_HANDLER("/camera/stream", HTTP_GET, camera_stream_http_handler);
     ADD_URI_HANDLER("/camera/api", HTTP_POST, camera_stream_api_handler);
+    ADD_URI_HANDLER("/camera/motion", HTTP_GET, camera_stream_motion_get_http_handler);
+    ADD_URI_HANDLER("/camera/motion", HTTP_POST, camera_stream_motion_post_http_handler);
+    ADD_URI_HANDLER("/camera/wifi/status", HTTP_GET, camera_stream_wifi_status_http_handler);
+    ADD_URI_HANDLER("/camera/wifi/scan", HTTP_POST, camera_stream_wifi_scan_http_handler);
+    ADD_URI_HANDLER("/camera/wifi/connect", HTTP_POST, camera_stream_wifi_connect_http_handler);
 #endif
 
 #undef ADD_URI_HANDLER

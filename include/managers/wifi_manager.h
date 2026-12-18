@@ -185,6 +185,9 @@ bool wifi_manager_wait_for_valid_time(uint32_t timeout_ms);
 
 void wifi_manager_connect_wifi(const char *ssid, const char *password);
 
+// True once the STA has obtained an IP and until it disconnects.
+bool wifi_manager_is_sta_connected(void);
+
 void wifi_manager_cancel_connect(void);
 
 void wifi_manager_stop_reconnect(void);
