@@ -59,5 +59,6 @@ void ap_manager_get_status(bool *server_running, bool *config_loaded_status, int
 
 // Shared guard for routes served outside ap_manager.c, such as camera streaming.
 bool ap_manager_webui_request_allowed(httpd_req_t *req);
+void ap_manager_update_camera_mdns(void);
 
 #endif // AP_MANAGER_H

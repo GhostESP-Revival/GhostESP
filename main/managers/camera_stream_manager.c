@@ -19,6 +19,7 @@
 #include "nvs.h"
 #include "img_converters.h"
 #include "lwip/sockets.h"
+#include "mdns.h"
 #include "netinet/tcp.h"
 #include <cJSON.h>
 #include <freertos/FreeRTOS.h>
@@ -700,6 +701,86 @@ static esp_err_t camera_send_json(httpd_req_t *req, cJSON *root, const char *sta
     return res;
 }
 
+#define CAMERA_PEER_LIMIT 16
+#define CAMERA_NAME_PREFIX "GhostCam-"
+
+void camera_stream_instance_name(char *name, size_t size) {
+    uint8_t mac[6];
+    if (esp_wifi_get_mac(WIFI_IF_STA, mac) == ESP_OK) {
+        snprintf(name, size, CAMERA_NAME_PREFIX "%02X%02X%02X", mac[3], mac[4], mac[5]);
+    } else {
+        strlcpy(name, "GhostCam", size);
+    }
+}
+
+static bool camera_peer_name_valid(const char *name) {
+    const size_t prefix_len = sizeof(CAMERA_NAME_PREFIX) - 1;
+    if (!name || strncmp(name, CAMERA_NAME_PREFIX, prefix_len) != 0) return false;
+    const char *suffix = name + prefix_len;
+    return strlen(suffix) == 6 && strspn(suffix, "0123456789ABCDEF") == 6;
+}
+
+/* Only browse an explicitly advertised camera service when the picker opens.
+ * Use station A records, never the AP's shared 192.168.4.1 TXT address. */
+esp_err_t camera_stream_peers_http_handler(httpd_req_t *req) {
+    if (!ap_manager_webui_request_allowed(req)) return ESP_OK;
+    cJSON *root = cJSON_CreateObject();
+    cJSON *peers = root ? cJSON_AddArrayToObject(root, "peers") : NULL;
+    if (!peers) {
+        cJSON_Delete(root);
+        return camera_send_json(req, NULL, NULL);
+    }
+    char name[24], ip[16];
+    camera_stream_instance_name(name, sizeof(name));
+    cJSON_AddStringToObject(root, "name", name);
+    bool restricted = settings_get_webui_restrict_to_ap(&G_Settings);
+    cJSON_AddBoolToObject(root, "ap_only", restricted);
+    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t info = {0};
+    if (!sta || !is_wifi_sta_connected() || esp_netif_get_ip_info(sta, &info) != ESP_OK ||
+        !info.ip.addr || !info.netmask.addr) {
+        return camera_send_json(req, root, NULL);
+    }
+    snprintf(ip, sizeof(ip), IPSTR, IP2STR(&info.ip));
+    cJSON_AddStringToObject(root, "ip", ip);
+    if (restricted) return camera_send_json(req, root, NULL);
+
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    esp_netif_ip_info_t ap_info = {0};
+    if (ap) esp_netif_get_ip_info(ap, &ap_info);
+    mdns_result_t *results = NULL;
+    esp_err_t err = mdns_query_ptr(CAMERA_MDNS_SERVICE, "_tcp", 1200, CAMERA_PEER_LIMIT, &results);
+    if (err != ESP_OK) cJSON_AddBoolToObject(root, "unavailable", true);
+    uint32_t seen[CAMERA_PEER_LIMIT];
+    size_t count = 0;
+    for (mdns_result_t *r = results; r && count < CAMERA_PEER_LIMIT; r = r->next) {
+        if (r->esp_netif != sta || r->port != 80 || !camera_peer_name_valid(r->instance_name)) continue;
+        for (mdns_ip_addr_t *a = r->addr; a && count < CAMERA_PEER_LIMIT; a = a->next) {
+            if (a->addr.type != ESP_IPADDR_TYPE_V4) continue;
+            uint32_t addr = a->addr.u_addr.ip4.addr;
+            uint32_t mask = info.netmask.addr;
+            if (!addr || addr == info.ip.addr || addr == ap_info.ip.addr || ((addr ^ info.ip.addr) & mask) ||
+                !(addr & ~mask) || (addr & ~mask) == ~mask) continue;
+            size_t i = 0;
+            while (i < count && seen[i] != addr) ++i;
+            if (i < count) continue;
+            snprintf(ip, sizeof(ip), IPSTR, IP2STR(&a->addr.u_addr.ip4));
+            cJSON *item = cJSON_CreateObject();
+            if (!item) break;
+            if (!cJSON_AddStringToObject(item, "name", r->instance_name) ||
+                !cJSON_AddStringToObject(item, "ip", ip)) {
+                cJSON_Delete(item);
+                break;
+            }
+            cJSON_AddItemToArray(peers, item);
+            seen[count++] = addr;
+            break;
+        }
+    }
+    if (results) mdns_query_results_free(results);
+    return camera_send_json(req, root, NULL);
+}
+
 static esp_err_t camera_send_json_error(httpd_req_t *req, const char *status,
                                         const char *message) {
     cJSON *root = cJSON_CreateObject();
@@ -1356,7 +1437,19 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         ".icon-btn{width:44px;height:44px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:var(--glass);border:1px solid var(--line);color:#fff;font-size:1.15rem;line-height:0;transition:background .15s,color .15s,transform .1s}\n"
         ".icon-btn:active{transform:scale(.92)}.icon-btn:disabled{opacity:.35}.icon-btn.active,.icon-btn[aria-pressed='true']{background:#fff;color:#000;border-color:#fff}\n"
         ".icon-btn svg{width:21px;height:21px;display:block;fill:currentColor}\n"
-        ".status{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;background:var(--glass);color:#fff;font-size:.72rem;font-weight:600;letter-spacing:.04em;white-space:nowrap}\n"
+        ".status{display:inline-flex;align-items:center;padding:4px 12px;background:var(--glass);color:#fff;font-weight:600;white-space:nowrap;flex-direction:column;justify-content:center;gap:2px;min-height:44px;min-width:112px;max-width:calc(100vw - 148px);border:1px solid var(--line);border-radius:22px;font-size:.83rem}\n"
+        ".status-state{display:flex;align-items:center;gap:5px;max-width:100%;font-size:.7rem;color:var(--muted);letter-spacing:0}\n"
+        "#statusText{overflow:hidden;text-overflow:ellipsis}\n"
+        "#cameraPicker{width:min(392px,calc(100vw - 28px));max-height:88%;padding:0;background:#1c1c1e;color:#fff;border:1px solid var(--line);border-radius:20px;overscroll-behavior:contain}\n"
+        "#cameraPicker::backdrop{background:rgba(0,0,0,.64)}\n"
+        "#cameraPicker .sheet-header{padding:6px 16px}\n"
+        ".camera-list-body{display:grid;gap:12px;padding:16px;grid-template-columns:minmax(0,1fr)}\n"
+        "#currentCamera{font-weight:600;font-size:.92rem;line-height:1.6;padding:0 4px}\n"
+        "#cameraPeers:empty{display:none}\n"
+        "#cameraPeers a{text-decoration:none;flex-wrap:wrap;gap:4px}\n"
+        "#cameraPeers a:hover,#cameraPeers a:focus-visible{background:rgba(10,132,255,.25)}\n"
+        "#cameraAddress{display:flex;gap:8px}\n"
+        "#cameraAddress input{min-width:0}\n"
         ".status .dot{width:7px;height:7px;border-radius:50%;background:#8e8e93;flex:0 0 auto}.status[data-state='good'] .dot{background:var(--good)}.status[data-state='warn'] .dot{background:var(--warn)}.status[data-state='bad'] .dot{background:var(--bad)}\n"
         ".bottom-bar{position:absolute;left:0;right:0;bottom:0;z-index:3;display:flex;flex-direction:column;align-items:center;gap:18px;padding:38px 18px max(20px,env(safe-area-inset-bottom));background:linear-gradient(0deg,rgba(0,0,0,.78),rgba(0,0,0,0));pointer-events:none}\n"
         ".bottom-bar>*{pointer-events:auto}\n"
@@ -1402,7 +1495,7 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "@media(prefers-reduced-motion:reduce){.spinner{animation:none}}\n"
         "</style></head><body><div class=\"camera-app\" id=\"cameraApp\">\n"
         "<div class=\"viewfinder\"><img id=\"stream\" alt=\"Camera stream\" hidden><div class=\"loading\" id=\"loading\" aria-hidden=\"true\"><span class=\"spinner\"></span><span>Connecting</span></div></div>\n"
-        "<header class=\"top-bar\"><div class=\"top-left\"><button class=\"icon-btn\" id=\"light\" type=\"button\" title=\"Toggle GhostCam LED\" aria-label=\"Toggle light\" hidden><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M13 2 4 14h6l-1 8 9-12h-6l1-8z\"/></svg></button></div><span class=\"status\" id=\"status\" role=\"status\" aria-live=\"polite\"><span class=\"dot\" aria-hidden=\"true\"></span><span id=\"statusText\">Starting</span></span><div class=\"top-right\"><button class=\"icon-btn\" id=\"settings-btn\" type=\"button\" title=\"Camera settings\" aria-label=\"Open camera settings\">&#9881;</button></div></header>\n"
+        "<header class=\"top-bar\"><div class=\"top-left\"><button class=\"icon-btn\" id=\"light\" type=\"button\" title=\"Toggle GhostCam LED\" aria-label=\"Toggle light\" hidden><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M13 2 4 14h6l-1 8 9-12h-6l1-8z\"/></svg></button></div><button class=\"status\" id=\"status\" type=\"button\" aria-haspopup=\"dialog\" aria-controls=\"cameraPicker\"><span>Cameras <span aria-hidden=\"true\">&#9662;</span></span><span class=\"status-state\"><span class=\"dot\" aria-hidden=\"true\"></span><span id=\"statusText\" aria-live=\"polite\">Starting</span></span></button><div class=\"top-right\"><button class=\"icon-btn\" id=\"settings-btn\" type=\"button\" title=\"Camera settings\" aria-label=\"Open camera settings\">&#9881;</button></div></header>\n"
         "<footer class=\"bottom-bar\"><div class=\"notice\" id=\"notice\" role=\"status\" hidden></div><div class=\"modes\" role=\"tablist\" aria-label=\"Camera mode\"><button class=\"mode active\" id=\"mode-photo\" type=\"button\" role=\"tab\" aria-selected=\"true\">PHOTO</button><button class=\"mode\" id=\"mode-video\" type=\"button\" role=\"tab\" aria-selected=\"false\">VIDEO</button></div>\n"
         "<div class=\"shutter-row\"><button class=\"side-btn\" id=\"snap\" type=\"button\" title=\"Download photo\" aria-label=\"Download photo\" disabled><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M11 4h2v9.2l3.6-3.6 1.4 1.4-6 6-6-6 1.4-1.4L11 13.2V4zM5 19h14v-2H5v2z\"/></svg></button><button class=\"shutter\" id=\"shutter\" type=\"button\" title=\"Take photo and save to SD\" aria-label=\"Take photo and save to SD\" disabled><span class=\"shutter-inner\"></span></button><button class=\"side-btn\" id=\"vflip\" type=\"button\" title=\"Flip vertically (V-Flip)\" aria-label=\"Toggle vertical flip (V-Flip)\" aria-pressed=\"false\">&#8645;</button></div></footer>\n"
         "<div class=\"sheet-backdrop\" id=\"sheet-backdrop\" hidden></div>\n"
@@ -1454,6 +1547,15 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "<div class=\"toggle-row\"><span>Stream</span><button class=\"pill-btn danger\" id=\"toggle\" type=\"button\" aria-label=\"Stop stream\">Stop Stream</button></div>\n"
         "</div>\n"
         "</div></aside></div>\n"
+        "<dialog id=\"cameraPicker\" aria-labelledby=\"cameraTitle\">\n"
+        "<div class=\"sheet-header\"><h2 id=\"cameraTitle\">Cameras</h2><button type=\"button\" class=\"done-btn\" id=\"cameraDone\">Done</button></div>\n"
+        "<div class=\"camera-list-body\">\n"
+        "<div><div class=\"hint\">This camera</div><div id=\"currentCamera\"></div></div>\n"
+        "<div class=\"hint\" id=\"cameraHint\" role=\"status\"></div>\n"
+        "<div class=\"net-list\" id=\"cameraPeers\"></div>\n"
+        "<button type=\"button\" class=\"pill-btn\" id=\"cameraRefresh\">Refresh</button>\n"
+        "<form id=\"cameraAddress\"><input class=\"text-input\" id=\"cameraIP\" aria-label=\"Camera IP address\" placeholder=\"Camera IP address\" type=\"text\" required maxlength=\"15\" inputmode=\"decimal\" autocomplete=\"off\"><button class=\"pill-btn primary\" type=\"submit\">Open</button></form>\n"
+        "</div></dialog>\n"
         "<script>\n"
         "(function(){\n"
         "var stream=document.getElementById('stream'),loading=document.getElementById('loading'),statusEl=document.getElementById('status'),statusText=document.getElementById('statusText'),cameraApp=document.getElementById('cameraApp'),toggle=document.getElementById('toggle'),quality=document.getElementById('quality'),qualityValue=document.getElementById('qualityValue'),resolution=document.getElementById('resolution'),fps=document.getElementById('fps'),snapBtn=document.getElementById('snap'),shutterBtn=document.getElementById('shutter'),lightBtn=document.getElementById('light'),vflipBtn=document.getElementById('vflip'),hmirrorBtn=document.getElementById('hmirror'),hmirrorState=document.getElementById('hmirrorState'),modePhotoBtn=document.getElementById('mode-photo'),modeVideoBtn=document.getElementById('mode-video'),settingsBtn=document.getElementById('settings-btn'),settingsSheet=document.getElementById('settings-sheet'),settingsBackdrop=document.getElementById('sheet-backdrop'),settingsClose=document.getElementById('settings-close'),noticeEl=document.getElementById('notice'),desired=false,mode='photo',lightOn=false,lightSeq=0,vflipOn=false,hmirrorOn=false,startTimer=null,retryTimer=null,reloadTimer=null,noticeTimer=null,reconfiguring=false;\n"
@@ -1466,6 +1568,53 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "var rec=null,recChunks=[],recStream=null,recCanvas=null,recCtx=null,recRaf=null,recTimer=null,recStart=0,recInterval=66,recLastDraw=0;\n"
         "function cmd(command){return new Promise(function(resolve,reject){var xhr=new XMLHttpRequest();xhr.open('POST','/camera/api');xhr.setRequestHeader('Content-Type','application/json');xhr.timeout=5000;xhr.onload=function(){if(xhr.status>=200&&xhr.status<300){resolve();}else{reject(new Error('Request failed'));}};xhr.onerror=function(){reject(new Error('Network error'));};xhr.ontimeout=function(){reject(new Error('Request timeout'));};xhr.send(JSON.stringify({command:command}));});}\n"
         "function clearTimers(){if(startTimer){clearTimeout(startTimer);startTimer=null;}if(retryTimer){clearTimeout(retryTimer);retryTimer=null;}if(reloadTimer){clearTimeout(reloadTimer);reloadTimer=null;}}\n"
+        "var picker=document.getElementById('cameraPicker'),peerList=document.getElementById('cameraPeers'),peerHint=document.getElementById('cameraHint'),refreshPeers=document.getElementById('cameraRefresh'),currentCamera=document.getElementById('currentCamera'),cameraIP=document.getElementById('cameraIP');\n"
+        "function cameraUrl(ip,manual){\n"
+        "  if(typeof ip!=='string'||!/^\\d{1,3}(\\.\\d{1,3}){3}$/.test(ip))return '';\n"
+        "  var octets=ip.split('.').map(Number),a=octets[0],b=octets[1];\n"
+        "  if(octets.join('.')!==ip||octets.some(function(n){return n>255;})||!a||a===127||a>=224)return '';\n"
+        "  if(manual&&!(a===10||(a===172&&b>=16&&b<=31)||(a===192&&b===168)))return '';\n"
+        "  return 'http://'+ip+'/camera';\n"
+        "}\n"
+        "function renderCameras(data){\n"
+        "  currentCamera.textContent=data.name+(data.ip?' | '+data.ip:'');\n"
+        "  if(data.ap_only){peerHint.textContent='This camera is in AP-only mode. Run webuiap status on each board to check LAN access.';return;}\n"
+        "  if(!data.ip){peerHint.textContent='Connect this board to the same Wi-Fi as the other cameras.';return;}\n"
+        "  data.peers.forEach(function(peer){\n"
+        "    var url=cameraUrl(peer.ip,false);\n"
+        "    if(!url||peer.ip===data.ip)return;\n"
+        "    var row=document.createElement('a'),meta=document.createElement('span');\n"
+        "    row.className='net-row';row.href=url;row.rel='noreferrer';row.textContent=peer.name;\n"
+        "    meta.className='meta';meta.textContent=peer.ip+' >';row.appendChild(meta);peerList.appendChild(row);\n"
+        "  });\n"
+        "  peerHint.textContent=peerList.childElementCount?'Other cameras on this Wi-Fi':data.unavailable?'Discovery unavailable. Enter a camera IP below.':'No other cameras found. Check Wi-Fi and LAN access, or enter a camera IP.';\n"
+        "}\n"
+        "function findCameras(){\n"
+        "  if(refreshPeers.disabled)return;\n"
+        "  refreshPeers.disabled=true;peerList.textContent='';peerHint.textContent='Looking for cameras on this Wi-Fi...';\n"
+        "  currentCamera.textContent=location.hostname;\n"
+        "  var req=new XMLHttpRequest();\n"
+        "  req.open('GET','/camera/peers');req.responseType='json';req.timeout=5000;\n"
+        "  req.onloadend=function(){\n"
+        "    refreshPeers.disabled=false;\n"
+        "    if(req.status===200&&req.response&&Array.isArray(req.response.peers))renderCameras(req.response);\n"
+        "    else peerHint.textContent='Could not load cameras. Refresh or enter an IP address.';\n"
+        "  };\n"
+        "  req.send();\n"
+        "}\n"
+        "statusEl.addEventListener('click',function(){\n"
+        "  if(rec){showNotice('Stop recording before switching cameras',false);return;}\n"
+        "  picker.showModal();findCameras();\n"
+        "});\n"
+        "document.getElementById('cameraDone').addEventListener('click',function(){picker.close();});\n"
+        "refreshPeers.addEventListener('click',findCameras);\n"
+        "cameraIP.addEventListener('input',function(){cameraIP.setCustomValidity('');});\n"
+        "document.getElementById('cameraAddress').addEventListener('submit',function(e){\n"
+        "  e.preventDefault();\n"
+        "  var url=cameraUrl(cameraIP.value.trim(),true);\n"
+        "  if(!url){cameraIP.setCustomValidity('Enter a private IPv4 address, for example 192.168.1.25');cameraIP.reportValidity();return;}\n"
+        "  location.assign(url);\n"
+        "});\n"
         "function setStatus(text,state){statusText.textContent=text;statusEl.dataset.state=state||'';}\n"
         "function showNotice(text,good){if(!noticeEl)return;noticeEl.textContent=text;noticeEl.className='notice '+(good===true?'good':good===false?'bad':'');noticeEl.hidden=false;if(noticeTimer)clearTimeout(noticeTimer);noticeTimer=setTimeout(function(){noticeEl.hidden=true;noticeTimer=null;},1700);}\n"
         "function showLoading(on){loading.hidden=!on;}\n"

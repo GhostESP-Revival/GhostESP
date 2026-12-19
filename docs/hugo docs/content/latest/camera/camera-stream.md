@@ -37,6 +37,14 @@ http://ghostesp.local/camera
 
 The page will **auto-start** the stream when loaded. Use the controls at the bottom to adjust quality, resolution, FPS, and stop/start the stream.
 
+### Switch between cameras
+
+Connect the boards and your browser to the same trusted Wi-Fi network. Each board needs firmware with camera discovery and must allow web access over Wi-Fi. Check with `webuiap status`. If AP-only mode is enabled, `webuiap off` allows the **entire web interface** on the LAN. Enable authentication with `webauth on` before allowing LAN access.
+
+Open `http://ghostesp.local/camera` or use a board's Wi-Fi IP address followed by `/camera`. Tap **Cameras** at the top to see the current board and up to 16 other cameras by name and IP. Select a camera to open its page in the same tab. Each board handles its own sign-in. Stop any video recording before switching.
+
+Tap **Refresh** to repeat discovery. If your network blocks mDNS, enter the other camera's private IPv4 address and tap **Open**.
+
 ### From the CLI
 
 ```text
