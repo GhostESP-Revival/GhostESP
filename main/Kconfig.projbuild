@@ -220,6 +220,14 @@ menu "Ghost ESP Options"
         help
             Enable the 320x240 ST7789 SPI panel and FT6336U/FT5x06 touch controller.
 
+    config FREENOVE_FNK0104B_LCD
+        bool "Enable Freenove FNK0104B LCD"
+        default n
+        depends on IDF_TARGET_ESP32S3 && WITH_SCREEN
+        help
+            Enable the Freenove FNK0104B 2.8-inch 240x320 ILI9341 SPI panel
+            and FT6336 touch controller (I2C SDA=16, SCL=15).
+
     config CROWPANEL_ADVANCE_RGB_LCD
         bool
         default y if CROWPANEL_ADVANCE_7_LCD || CROWPANEL_ADVANCE_5_LCD || CROWPANEL_ADVANCE_43_LCD

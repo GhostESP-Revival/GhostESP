@@ -69,6 +69,7 @@ GhostESP runs on a variety of ESP32 boards with varying feature support. This co
       <tr><th scope="row">CrowPanel 5.79″ E-paper</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>E-paper 792×272</td><td>✓</td><td>Manual</td><td>✓</td><td>✗</td></tr>
       <tr><th scope="row">CrowPanel Advance 2.4″</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
       <tr><th scope="row">CrowPanel Advance 2.8″</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
+      <tr><th scope="row">Freenove FNK0104B</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>Manual</td><td>✓</td><td>✗</td></tr>
       <tr><th scope="row">CrowPanel Advance 3.5″</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✗</td></tr>
       <tr><th scope="row">CrowPanel Advance 4.3″</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
       <tr><th scope="row">CrowPanel Advance 5″</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✗</td></tr>
@@ -150,6 +151,7 @@ The following table lists the vendor-specific boards supported by GhostESP with 
 | Elecrow CrowPanel 5.79″ E-paper | ESP32-S3 | `CrowPanel_5.79_Epaper.zip` | |
 | Elecrow CrowPanel Advance 2.4″ | ESP32-S3 | `CrowPanel_Advance_24.zip` | |
 | Elecrow CrowPanel Advance 2.8″ | ESP32-S3 | `CrowPanel_Advance_28.zip` | |
+| Freenove FNK0104B | ESP32-S3 | `Freenove_FNK0104B.zip` | |
 | Elecrow CrowPanel Advance 3.5″ | ESP32-S3 | `CrowPanel_Advance_35.zip` | |
 | Elecrow CrowPanel Advance 4.3″ | ESP32-S3 | `CrowPanel_Advance_43.zip` | |
 | Elecrow CrowPanel Advance 5″ | ESP32-S3 | `CrowPanel_Advance_5.zip` | |

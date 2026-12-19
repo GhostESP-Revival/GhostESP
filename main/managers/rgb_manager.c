@@ -1005,6 +1005,7 @@ void rainbow_task(void *pvParameter) {
   }
 
   ESP_LOGI(TAG, "Rainbow task exiting gracefully");
+  rgb_effect_task_handle = NULL;
   vTaskDelete(NULL);
 }
 
