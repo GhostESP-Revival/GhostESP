@@ -2348,6 +2348,7 @@ static esp_err_t load_server_config(void) {
 #endif
 #ifdef CONFIG_HAS_CAMERA
     ADD_URI_HANDLER("/camera", HTTP_GET, camera_stream_page_handler);
+    ADD_URI_HANDLER("/camera/peers", HTTP_GET, camera_stream_peers_http_handler);
     ADD_URI_HANDLER("/camera/status", HTTP_GET, camera_stream_status_http_handler);
     ADD_URI_HANDLER("/camera/snapshot", HTTP_POST, camera_stream_snapshot_http_handler);
     ADD_URI_HANDLER("/camera/stream", HTTP_GET, camera_stream_http_handler);
@@ -2478,6 +2479,27 @@ void ap_manager_get_status(bool *server_running, bool *config_loaded_status, int
     if (handler_count_status) *handler_count_status = handler_count;
 }
 
+#ifdef CONFIG_HAS_CAMERA
+static bool s_camera_mdns_ready;
+static bool s_camera_advertised;
+
+void ap_manager_update_camera_mdns(void) {
+    bool advertise = !settings_get_webui_restrict_to_ap(&G_Settings);
+    if (!s_camera_mdns_ready || advertise == s_camera_advertised) return;
+    esp_err_t err;
+    if (advertise) {
+        char name[24];
+        camera_stream_instance_name(name, sizeof(name));
+        mdns_txt_item_t txt[] = {{"path", "/camera"}};
+        err = mdns_service_add(name, CAMERA_MDNS_SERVICE, "_tcp", 80, txt, 1);
+    } else {
+        err = mdns_service_remove(CAMERA_MDNS_SERVICE, "_tcp");
+    }
+    if (err == ESP_OK) s_camera_advertised = advertise;
+    else ESP_LOGW(TAG, "Camera discovery update failed: %s", esp_err_to_name(err));
+}
+#endif
+
 static esp_err_t setup_mdns(void) {
     esp_err_t ret = mdns_init();
     if (ret != ESP_OK) {
@@ -2514,12 +2536,20 @@ static esp_err_t setup_mdns(void) {
 
     
 
+#ifdef CONFIG_HAS_CAMERA
+    s_camera_mdns_ready = true;
+    ap_manager_update_camera_mdns();
+#endif
     ESP_LOGI(TAG, "mDNS setup completed successfully");
     return ESP_OK;
 }
 
 static esp_err_t teardown_mdns(void) {
     if (!mdns_freed) {
+#ifdef CONFIG_HAS_CAMERA
+        s_camera_mdns_ready = false;
+        s_camera_advertised = false;
+#endif
         mdns_free();
         mdns_freed = true;
         ESP_LOGI(TAG, "mDNS teardown completed");

@@ -12,6 +12,9 @@
 #include <time.h>
 #include <nvs.h>
 #include "sdkconfig.h"
+#ifdef CONFIG_HAS_CAMERA
+#include "managers/ap_manager.h"
+#endif
 #include "driver/gpio.h"
 
 #define S_TAG "SETTINGS"
@@ -2178,6 +2181,9 @@ bool settings_get_usb_msc_enabled(const FSettings *settings) {
 
 void settings_set_webui_restrict_to_ap(FSettings *settings, bool enabled) {
   settings->webui_restrict_to_ap = enabled;
+#ifdef CONFIG_HAS_CAMERA
+  if (settings == &G_Settings) ap_manager_update_camera_mdns();
+#endif
 }
 
 bool settings_get_webui_restrict_to_ap(const FSettings *settings) {
