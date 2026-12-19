@@ -378,10 +378,17 @@ static esp_err_t cam_dma_config(const camera_config_t *config)
     } else {
         _caps |= MALLOC_CAP_SPIRAM;
     }
+    const bool adaptive = config->grab_mode == CAMERA_GRAB_LATEST_ADAPTIVE &&
+                          config->fb_location == CAMERA_FB_IN_PSRAM && cam_obj->jpeg_mode;
     for (int x = 0; x < cam_obj->frame_cnt; x++) {
         cam_obj->frames[x].dma = NULL;
         cam_obj->frames[x].fb_offset = 0;
         cam_obj->frames[x].en = 0;
+        // Keep complete buffers. The queue, capture loop and teardown all use frame_cnt.
+        if (adaptive && x > 0 && heap_caps_get_largest_free_block(_caps) < alloc_size) {
+            cam_obj->frame_cnt = x;
+            break;
+        }
         ESP_LOGI(TAG, "Allocating %d Byte frame buffer in %s", alloc_size, _caps & MALLOC_CAP_SPIRAM ? "PSRAM" : "OnBoard RAM");
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(4, 3, 0)
         // In IDF v4.2 and earlier, memory returned by heap_caps_aligned_alloc must be freed using heap_caps_aligned_free.
@@ -390,6 +397,11 @@ static esp_err_t cam_dma_config(const camera_config_t *config)
 #else
         cam_obj->frames[x].fb.buf = (uint8_t *)heap_caps_malloc(alloc_size, _caps);
 #endif
+        // Alignment or another task's allocation can still make the request fail.
+        if (!cam_obj->frames[x].fb.buf && adaptive && x > 0) {
+            cam_obj->frame_cnt = x;
+            break;
+        }
         CAM_CHECK(cam_obj->frames[x].fb.buf != NULL, "frame buffer malloc failed", ESP_FAIL);
         if (cam_obj->psram_mode) {
             //align PSRAM buffer. TODO: save the offset so proper address can be freed later
@@ -401,6 +413,12 @@ static esp_err_t cam_dma_config(const camera_config_t *config)
             CAM_CHECK(cam_obj->frames[x].dma != NULL, "frame dma malloc failed", ESP_FAIL);
         }
         cam_obj->frames[x].en = 1;
+    }
+
+    if (adaptive && cam_obj->frame_cnt < config->fb_count) {
+        ESP_LOGW(TAG, "Using %u/%u PSRAM JPEG buffers (%u bytes each), largest free block=%u",
+                 (unsigned)cam_obj->frame_cnt, (unsigned)config->fb_count, (unsigned)alloc_size,
+                 (unsigned)heap_caps_get_largest_free_block(_caps));
     }
 
     if (!cam_obj->psram_mode) {
@@ -493,7 +511,8 @@ esp_err_t cam_config(const camera_config_t *config, framesize_t frame_size, uint
     CAM_CHECK_GOTO(cam_obj->event_queue != NULL, "event_queue create failed", err);
 
     size_t frame_buffer_queue_len = cam_obj->frame_cnt;
-    if (config->grab_mode == CAMERA_GRAB_LATEST && cam_obj->frame_cnt > 1) {
+    if ((config->grab_mode == CAMERA_GRAB_LATEST || config->grab_mode == CAMERA_GRAB_LATEST_ADAPTIVE) &&
+        cam_obj->frame_cnt > 1) {
         frame_buffer_queue_len = cam_obj->frame_cnt - 1;
     }
     cam_obj->frame_buffer_queue = xQueueCreate(frame_buffer_queue_len, sizeof(camera_fb_t*));
@@ -546,7 +565,9 @@ esp_err_t cam_deinit(void)
     }
     if (cam_obj->frames) {
         for (int x = 0; x < cam_obj->frame_cnt; x++) {
-            free(cam_obj->frames[x].fb.buf - cam_obj->frames[x].fb_offset);
+            if (cam_obj->frames[x].fb.buf) {
+                free(cam_obj->frames[x].fb.buf - cam_obj->frames[x].fb_offset);
+            }
             if (cam_obj->frames[x].dma) {
                 free(cam_obj->frames[x].dma);
             }

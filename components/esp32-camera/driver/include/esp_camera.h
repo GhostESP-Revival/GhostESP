@@ -87,7 +87,8 @@ extern "C" {
  */
 typedef enum {
     CAMERA_GRAB_WHEN_EMPTY,         /*!< Fills buffers when they are empty. Less resources but first 'fb_count' frames might be old */
-    CAMERA_GRAB_LATEST              /*!< Except when 1 frame buffer is used, queue will always contain the last 'fb_count' frames */
+    CAMERA_GRAB_LATEST,             /*!< Except when 1 frame buffer is used, queue will always contain the last 'fb_count' frames */
+    CAMERA_GRAB_LATEST_ADAPTIVE     /*!< As LATEST, but allow fewer PSRAM JPEG buffers if at least one fits. */
 } camera_grab_mode_t;
 
 /**

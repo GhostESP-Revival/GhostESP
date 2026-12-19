@@ -13,6 +13,7 @@
 #include "esp_camera.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
+#include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
@@ -33,6 +34,7 @@
 #include <time.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 static const char *TAG = "camera_stream";
@@ -139,8 +141,16 @@ void camera_stream_init(void) {
          framesize_to_name(stream_state.frame_size), stream_state.quality, stream_state.fps_target);
 }
 
+static void camera_log_psram(const char *phase) {
+    multi_heap_info_t info = {0};
+    heap_caps_get_info(&info, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_LOGI(TAG, "PSRAM[%s] free=%u largest=%u free_blocks=%u", phase,
+             (unsigned)info.total_free_bytes, (unsigned)info.largest_free_block,
+             (unsigned)info.free_blocks);
+}
+
 static bool init_camera_stream(void) {
-    bool has_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 0;
+    bool has_psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
 
     camera_config_t config = {
         .pin_pwdn = CONFIG_CAM_PIN_PWDN,
@@ -165,14 +175,16 @@ static bool init_camera_stream(void) {
         .pixel_format = PIXFORMAT_JPEG,
         .frame_size = stream_state.frame_size,
         .jpeg_quality = stream_state.quality,
-        /* Three PSRAM frame buffers keep capture running while the HTTP
-         * handler is blocked writing the previous JPEG to a slow client. */
+        /* Prefer triple buffering, keeping resolution and JPEG quality fixed
+         * even if only one or two contiguous buffers fit on reconnect. */
         .fb_count = has_psram ? 3 : 1,
         .fb_location = has_psram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM,
-        .grab_mode = CAMERA_GRAB_LATEST,
+        .grab_mode = CAMERA_GRAB_LATEST_ADAPTIVE,
     };
 
+    camera_log_psram("before init");
     esp_err_t err = esp_camera_init(&config);
+    camera_log_psram(err == ESP_OK ? "after init" : "init failed");
     if (err != ESP_OK) {
         glog("[CAM_STREAM] Camera init failed: %s\n", esp_err_to_name(err));
         return false;
@@ -219,15 +231,26 @@ static bool camera_lock(void) {
     return s_camera_mutex && xSemaphoreTake(s_camera_mutex, portMAX_DELAY) == pdTRUE;
 }
 
-static void camera_idle_locked(void) {
-    if (s_applied_frame_size >= 0) esp_camera_deinit();
+static esp_err_t camera_deinit_locked(void) {
+    if (s_applied_frame_size < 0) return ESP_OK;
+    camera_log_psram("before deinit");
+    esp_err_t err = esp_camera_deinit();
+    camera_log_psram("after deinit");
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Camera deinit failed: %s", esp_err_to_name(err));
+    }
     s_applied_frame_size = -1;
     s_applied_quality = -1;
     s_applied_vflip = -1;
     s_applied_hmirror = -1;
     stream_state.using_psram = false;
+    return err;
+}
+
+static void camera_idle_locked(void) {
+    esp_err_t err = camera_deinit_locked();
     ghostcam_manager_power_set_active(false);
-    glog("[CAM_STREAM] Idle, camera driver stopped\n");
+    if (err == ESP_OK) glog("[CAM_STREAM] Idle, camera driver stopped\n");
 }
 
 esp_err_t camera_stream_start(void) {
@@ -414,12 +437,11 @@ static int camera_stream_apply_pending_config(void) {
         int previous_size = s_applied_frame_size;
         int target_size = (int)stream_state.frame_size;
         glog("[CAM_STREAM] Applying resolution %s\n", framesize_to_name(target_size));
-        esp_camera_deinit();
+        if (camera_deinit_locked() != ESP_OK) return -1;
         vTaskDelay(pdMS_TO_TICKS(10));
         if (!init_camera_stream()) {
             glog("[CAM_STREAM] Failed to apply resolution %s\n",
                  framesize_to_name(target_size));
-            s_applied_frame_size = -1;
             if (previous_size >= 0) {
                 stream_state.frame_size = (framesize_t)previous_size;
                 glog("[CAM_STREAM] Restoring resolution %s\n",
@@ -428,7 +450,6 @@ static int camera_stream_apply_pending_config(void) {
                     camera_save_setting("resolution", previous_size);
                     return 1;
                 }
-                s_applied_frame_size = -1;
             }
             return -1;
         }
@@ -1732,27 +1753,30 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
     return httpd_resp_sendstr(req, html);
 }
 
-typedef struct {
-    httpd_req_t *req;
-} camera_stream_task_arg_t;
-
 /* The ESP-IDF HTTP server runs URI handlers on its single server task. A
  * long-lived MJPEG handler would block every other endpoint (settings, LED,
  * snapshots, status), causing mobile UI requests to time out while the feed
  * is open. Detach the response into a dedicated async task so the server
  * task can keep serving concurrent requests. */
 static void camera_stream_task(void *arg) {
-    camera_stream_task_arg_t *ctx = (camera_stream_task_arg_t *)arg;
-    httpd_req_t *req = ctx->req;
-    free(ctx);
-
+    httpd_req_t *req = arg;
     int sock = httpd_req_to_sockfd(req);
+    struct timeval old_timeout = {0};
+    bool restore_timeout = false;
     if (sock >= 0) {
         int one = 1;
         (void)setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        /* A vanished viewer must not hold a frame for the server's full
+         * send timeout. Limit this socket only, for the duration of MJPEG. */
+        socklen_t len = sizeof(old_timeout);
+        const struct timeval timeout = {.tv_sec = 2};
+        if (getsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &old_timeout, &len) == 0) {
+            restore_timeout = setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) == 0;
+        }
     }
 
     int frames = 0;
+    esp_err_t send_err = ESP_OK;
     while (stream_running) {
         if (!camera_lock()) break;
         int cfg = camera_stream_apply_pending_config();
@@ -1782,18 +1806,15 @@ static void camera_stream_task(void *arg) {
                           "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n",
                           (unsigned)fb->len);
 
-        esp_err_t res = httpd_resp_send_chunk(req, part_hdr, hl);
-        if (res == ESP_OK) {
-            res = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
+        send_err = httpd_resp_send_chunk(req, part_hdr, hl);
+        if (send_err == ESP_OK) {
+            send_err = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
         }
         esp_camera_fb_return(fb);
-        if (res != ESP_OK) {
-            break;
+        if (send_err == ESP_OK) {
+            send_err = httpd_resp_send_chunk(req, "\r\n", 2);
         }
-        res = httpd_resp_send_chunk(req, "\r\n", 2);
-        if (res != ESP_OK) {
-            break;
-        }
+        if (send_err != ESP_OK) break;
 
         frames++;
         stream_state.frames_sent = frames;
@@ -1807,11 +1828,16 @@ static void camera_stream_task(void *arg) {
     }
 
     camera_release_viewer();
-    /* Terminate the chunked response cleanly so the browser closes the
-     * multipart stream instead of waiting on an unfinished response. */
-    (void)httpd_resp_send_chunk(req, NULL, 0);
-    glog("[CAM_STREAM] Client disconnected after %d frames\n", frames);
+    /* Never send another chunk after a failed write. Shut down a broken
+     * connection while the async request still owns it. HTTPD closes the fd. */
+    if (send_err == ESP_OK) send_err = httpd_resp_send_chunk(req, NULL, 0);
+    if (send_err != ESP_OK && sock >= 0) {
+        (void)shutdown(sock, SHUT_RDWR);
+    } else if (restore_timeout) {
+        (void)setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &old_timeout, sizeof(old_timeout));
+    }
     httpd_req_async_handler_complete(req);
+    glog("[CAM_STREAM] Client disconnected after %d frames\n", frames);
     vTaskDelete(NULL);
 }
 
@@ -1854,16 +1880,7 @@ esp_err_t camera_stream_http_handler(httpd_req_t *req) {
         return ESP_OK;
     }
 
-    camera_stream_task_arg_t *ctx = (camera_stream_task_arg_t *)calloc(1, sizeof(*ctx));
-    if (!ctx) {
-        camera_release_viewer();
-        httpd_req_async_handler_complete(async_req);
-        return ESP_FAIL;
-    }
-    ctx->req = async_req;
-
-    if (xTaskCreate(camera_stream_task, "cam_stream", 4096, ctx, 5, NULL) != pdPASS) {
-        free(ctx);
+    if (xTaskCreate(camera_stream_task, "cam_stream", 4096, async_req, 5, NULL) != pdPASS) {
         camera_release_viewer();
         httpd_req_async_handler_complete(async_req);
         return ESP_FAIL;
