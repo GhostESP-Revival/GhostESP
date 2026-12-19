@@ -85,6 +85,7 @@ bool lora_manager_get_hw(lora_hw_t *o) { (void)o; return false; }
 #include "managers/lora_ble.h"
 #include "managers/lora_crypto.h"
 #include "managers/lora_unishox.h"
+#include "managers/lora_flash_guard.h"
 
 #define LORA_MSG_RING CONFIG_LORA_MSG_RING
 #define LORA_NVS_NS "lora"
@@ -360,7 +361,15 @@ static void nvs_load_chat(void) {
     free(blob);
 }
 
+static void nvs_save_chat_impl(void *unused);
+// Called from the LoRa RX task (PSRAM stack) for every received chat and
+// delivery ACK; the guard moves the NVS write onto an internal stack (#456).
 static void nvs_save_chat(void) {
+    (void)lora_flash_guard_run(nvs_save_chat_impl, NULL);
+}
+
+static void nvs_save_chat_impl(void *unused) {
+    (void)unused;
     /* Serialize only live records. The temporary buffer is freed before
      * return, so increasing history does not add a second permanent ring. */
     if (!s_lock) return;
@@ -1261,6 +1270,7 @@ void lora_manager_early_init(void) {
         ESP_LOGE(TAG, "LoRa chat-ring allocation failed");
         return;
     }
+    lora_flash_guard_init();
     nvs_load();
     lora_mesh_init();
     lora_mesh_set_role(s_role);

@@ -1538,6 +1538,54 @@ void rgb_manager_pulse_async(RGBManager_t *rgb_manager, uint8_t red,
   xSemaphoreGive(rgb_pulse_mutex);
 }
 
+// Drive the separate-pin (LEDC) RGB LED with values that are ALREADY
+// brightness-scaled and gamma-corrected. Callers must not pass raw colour
+// values here, and must not route corrected values back through
+// rgb_manager_set_color(), which corrects them a second time (issue #452).
+static void rgb_ledc_write_corrected(uint8_t r8, uint8_t g8, uint8_t b8) {
+  // LEDC usually drives common anode or common cathode.
+  // Assuming common cathode (duty 255 = max brightness).
+  // If common anode (inverted), caller should handle or we use is_inverted flag?
+  // Existing code inverted: 255 - r.
+  
+  // Original code:
+  // scale_grb_by_brightness ... -0.3?
+  // uint8_t ired = (uint8_t)(255 - red);
+  
+  // Let's preserve the inversion assumption but use corrected values
+  uint8_t ired = (uint8_t)(255 - r8);
+  uint8_t igreen = (uint8_t)(255 - g8);
+  uint8_t iblue = (uint8_t)(255 - b8);
+
+  // Check if LEDC is initialized (a simple check, might need improvement)
+  // A more robust check would involve checking the driver state if possible.
+  // For now, we assume if is_separate_pins is true, init happened.
+
+  if (xSemaphoreTakeRecursive(rgb_mutex, portMAX_DELAY) == pdTRUE) {
+    if (ired == 255 && igreen == 255 && iblue == 255) {
+      // Turn off LEDs by setting duty cycle to 0 or stopping
+      // Using stop might be better if it properly handles re-enabling
+      ledc_stop(LEDC_MODE, LEDC_CHANNEL_RED, 1);
+      ledc_stop(LEDC_MODE, LEDC_CHANNEL_GREEN, 1);
+      ledc_stop(LEDC_MODE, LEDC_CHANNEL_BLUE, 1);
+    } else {
+      // Ensure channels are running before setting duty
+      // This might be redundant if ledc_channel_config ensures they start
+      // ledc_timer_resume(LEDC_MODE, LEDC_TIMER); // If timers could be paused
+
+      ESP_ERROR_CHECK(ledc_set_duty(LEDC_MODE, LEDC_CHANNEL_RED, ired));
+      ESP_ERROR_CHECK(ledc_update_duty(LEDC_MODE, LEDC_CHANNEL_RED));
+
+      ESP_ERROR_CHECK(ledc_set_duty(LEDC_MODE, LEDC_CHANNEL_GREEN, igreen));
+      ESP_ERROR_CHECK(ledc_update_duty(LEDC_MODE, LEDC_CHANNEL_GREEN));
+
+      ESP_ERROR_CHECK(ledc_set_duty(LEDC_MODE, LEDC_CHANNEL_BLUE, iblue));
+      ESP_ERROR_CHECK(ledc_update_duty(LEDC_MODE, LEDC_CHANNEL_BLUE));
+    }
+    xSemaphoreGiveRecursive(rgb_mutex);
+  }
+}
+
 esp_err_t rgb_manager_set_color(RGBManager_t *rgb_manager, int led_idx,
                                 uint8_t red, uint8_t green, uint8_t blue,
                                 bool pulse) {
@@ -1584,47 +1632,7 @@ esp_err_t rgb_manager_set_color(RGBManager_t *rgb_manager, int led_idx,
     uint8_t g8 = rgb_helper_gamma_correct_12bit_to_8bit(g12);
     uint8_t b8 = rgb_helper_gamma_correct_12bit_to_8bit(b12);
     
-    // LEDC usually drives common anode or common cathode.
-    // Assuming common cathode (duty 255 = max brightness).
-    // If common anode (inverted), caller should handle or we use is_inverted flag?
-    // Existing code inverted: 255 - r.
-    
-    // Original code:
-    // scale_grb_by_brightness ... -0.3?
-    // uint8_t ired = (uint8_t)(255 - red);
-    
-    // Let's preserve the inversion assumption but use corrected values
-    uint8_t ired = (uint8_t)(255 - r8);
-    uint8_t igreen = (uint8_t)(255 - g8);
-    uint8_t iblue = (uint8_t)(255 - b8);
-
-    // Check if LEDC is initialized (a simple check, might need improvement)
-    // A more robust check would involve checking the driver state if possible.
-    // For now, we assume if is_separate_pins is true, init happened.
-
-    if (xSemaphoreTakeRecursive(rgb_mutex, portMAX_DELAY) == pdTRUE) {
-      if (ired == 255 && igreen == 255 && iblue == 255) {
-        // Turn off LEDs by setting duty cycle to 0 or stopping
-        // Using stop might be better if it properly handles re-enabling
-        ledc_stop(LEDC_MODE, LEDC_CHANNEL_RED, 1);
-        ledc_stop(LEDC_MODE, LEDC_CHANNEL_GREEN, 1);
-        ledc_stop(LEDC_MODE, LEDC_CHANNEL_BLUE, 1);
-      } else {
-        // Ensure channels are running before setting duty
-        // This might be redundant if ledc_channel_config ensures they start
-        // ledc_timer_resume(LEDC_MODE, LEDC_TIMER); // If timers could be paused
-
-        ESP_ERROR_CHECK(ledc_set_duty(LEDC_MODE, LEDC_CHANNEL_RED, ired));
-        ESP_ERROR_CHECK(ledc_update_duty(LEDC_MODE, LEDC_CHANNEL_RED));
-
-        ESP_ERROR_CHECK(ledc_set_duty(LEDC_MODE, LEDC_CHANNEL_GREEN, igreen));
-        ESP_ERROR_CHECK(ledc_update_duty(LEDC_MODE, LEDC_CHANNEL_GREEN));
-
-        ESP_ERROR_CHECK(ledc_set_duty(LEDC_MODE, LEDC_CHANNEL_BLUE, iblue));
-        ESP_ERROR_CHECK(ledc_update_duty(LEDC_MODE, LEDC_CHANNEL_BLUE));
-      }
-      xSemaphoreGiveRecursive(rgb_mutex);
-    }
+    rgb_ledc_write_corrected(r8, g8, b8);
   } else {
     // Handle single pin LED strip using RMT
 
@@ -1728,11 +1736,12 @@ esp_err_t rgb_manager_set_color_12bit(RGBManager_t *rgb_manager, int led_idx,
   uint8_t b8 = rgb_helper_gamma_correct_12bit_to_8bit(b12);
 
   if (rgb_manager->is_separate_pins) {
-    // Reuse existing 8-bit function which handles LEDC details (inversion/channels)
-    // We already did the high-res gamma correction which is the main benefit.
-    // Ideally we would have a 12-bit LEDC setter if we reconfigured the timer,
-    // but for now we fit into the existing 8-bit plumbing.
-    return rgb_manager_set_color(rgb_manager, led_idx, r8, g8, b8, pulse);
+    // Write the corrected values straight to LEDC. Forwarding them to
+    // rgb_manager_set_color() applied brightness + gamma twice, crushing the
+    // red of TWH Purple to ~1/255 so it booted blue (issue #452).
+    (void)pulse;
+    rgb_ledc_write_corrected(r8, g8, b8);
+    return ESP_OK;
   } else {
     // Strip support
     if (!rgb_manager->strip) {

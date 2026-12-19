@@ -14,6 +14,7 @@
 #include "managers/lora_phoneapi.h"
 #include "managers/lora_pki.h"
 #include "managers/lora_sx1262.h"
+#include "managers/lora_flash_guard.h"
 #include "managers/fuel_gauge_manager.h"
 #include "sdkconfig.h"
 
@@ -448,7 +449,15 @@ static bool mesh_peers_idx_write(nvs_handle_t h, const uint32_t *list, size_t cn
 // Cap: LORA_MESH_PERSIST_MAX entries; evicts the oldest lowest-priority
 // entry when full and never replaces a higher-priority entry with a lower.
 // Fail-open on any NVS error. Skips reserved ids and our own node.
+static void mesh_peers_store_one_impl(void *arg);
+// Reached from the LoRa RX task (PSRAM stack) when a NodeInfo, key or name
+// arrives; the guard moves the NVS write onto an internal stack (#456).
 static void mesh_peers_store_one(const lora_mesh_node_t *src) {
+    (void)lora_flash_guard_run(mesh_peers_store_one_impl, (void *)src);
+}
+
+static void mesh_peers_store_one_impl(void *arg) {
+    const lora_mesh_node_t *src = (const lora_mesh_node_t *)arg;
     if (!src || src->node_num < 4 || src->node_num == LORA_MESH_BROADCAST) return;
     if (src->node_num == s_node) return;
     mesh_peer_blob_t b;
@@ -539,7 +548,14 @@ static void mesh_peers_store_one(const lora_mesh_node_t *src) {
 }
 
 // Delete one peer's NVS entry + remove it from the index. Fail-open.
+static void mesh_peers_erase_one_impl(void *arg);
+// Reached from the LoRa RX task on NodeDB eviction; see mesh_peers_store_one.
 static void mesh_peers_erase_one(uint32_t node_num) {
+    (void)lora_flash_guard_run(mesh_peers_erase_one_impl, &node_num);
+}
+
+static void mesh_peers_erase_one_impl(void *arg) {
+    uint32_t node_num = *(const uint32_t *)arg;
     if (node_num == 0 || node_num == LORA_MESH_BROADCAST) return;
     char key[16];
     mesh_peer_key(key, sizeof(key), node_num);
