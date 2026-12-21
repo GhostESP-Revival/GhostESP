@@ -55,6 +55,7 @@ void motion_detector_set_save_snapshots(bool save);
 void motion_detector_set_discord_image(bool enabled);
 esp_err_t motion_detector_set_webhook(const char *url);
 esp_err_t motion_detector_clear_webhook(void);
+esp_err_t motion_detector_set_webhook_orientation(uint8_t orientation);
 void motion_detector_set_webhook_cooldown(int cooldown_ms);
 void motion_detector_set_capture_mode(int mode);
 void motion_detector_set_flash_mode(int mode);
