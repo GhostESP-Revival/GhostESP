@@ -286,7 +286,7 @@ GhostESP is a platform, not a bag of tools. Five things set it apart:
 
 ## Supported Boards
 
-63 board targets build in CI ([`.github/workflows/compile_all.yml`](.github/workflows/compile_all.yml)) from 62 configs in [`configs/`](configs/). Awok V5 shares the generic ESP32-S2 config.
+70 board targets build in CI ([`.github/workflows/compile_all.yml`](.github/workflows/compile_all.yml)) from 69 configs in [`configs/`](configs/). Awok V5 shares the generic ESP32-S2 config.
 
 <details>
 <summary><strong>Board feature matrix (click to expand)</strong></summary>

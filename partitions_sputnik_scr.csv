@@ -1,0 +1,15 @@
+# Sputnik_SCR 8 MB factory layout - OTA disabled.
+#
+# The board was probed on COM11 with `esptool flash_id` and reports an 8 MB
+# flash (manufacturer 0x20, device 0x4017), not the 4 MB the config used to
+# declare. Its config enables native SD apps (C5 flash-XIP), so keep the
+# "napps" partition while using the extra flash to enlarge app0.
+#
+# app0 0x6D0000 (6.8 MB) ends at 0x6E0000. napps stays 64 KB aligned and the
+# 128 KB coredump fills the tail of the 8 MB part.
+#
+# Name,     Type, SubType,  Offset,   Size,    Flags
+nvs,        data, nvs,      0x9000,   0x7000,
+app0,       app,  factory,  0x10000,  0x6D0000,
+napps,      data, 0xFE,     0x6E0000, 0x100000,
+coredump,   data, coredump, 0x7E0000, 0x20000,
