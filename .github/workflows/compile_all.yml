@@ -437,6 +437,9 @@ jobs:
       - name: Check partition table and build matrix agree
         run: python scripts/test_partition_table.py -v
 
+      - name: Check display and touch SPI pin assignments
+        run: python scripts/test_sdkconfig_pins.py -v
+
   publish_ota_manifest:
     name: Publish OTA Manifest to R2
     needs: [build, partition-checks]
