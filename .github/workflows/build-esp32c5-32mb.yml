@@ -1,0 +1,90 @@
+name: Build GhostESP (ESP32-C5 32MB LittleFS)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-esp32c5-32mb:
+    name: Build ESP32-C5 32MB (LittleFS Fallback)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Prepare ESP32-C5 32MB sdkconfig defaults
+        run: |
+          rm -f sdkconfig sdkconfig.defaults
+          cp configs/sdkconfig.default.esp32c5 sdkconfig.defaults
+          printf "\n# CONFIG_FATFS_USE_DYN_BUFFERS is not set\n" >> sdkconfig.defaults
+          printf "\n# CONFIG_ESP_GDBSTUB_ENABLED is not set\n" >> sdkconfig.defaults
+          printf "\n# CONFIG_ESP_GDBSTUB_SUPPORT_TASKS is not set\n" >> sdkconfig.defaults
+
+      - name: Build firmware and generate merged binary
+        uses: espressif/esp-idf-ci-action@v1.2.0
+        with:
+          esp_idf_version: v6.1
+          target: esp32c5
+          command: |
+            set -euo pipefail
+            idf.py build
+
+            grep -q "^CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y$" sdkconfig
+            grep -q "^CONFIG_PARTITION_TABLE_CUSTOM=y$" sdkconfig
+            grep -q "^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions_custom.csv\"$" sdkconfig
+
+            mkdir -p artifacts
+            cp build/bootloader/bootloader.bin artifacts/bootloader.bin
+            cp build/partition_table/partition-table.bin artifacts/partition-table.bin
+            cp build/ota_data_initial.bin artifacts/ota_data_initial.bin
+            cp build/Ghost_ESP_IDF.bin artifacts/GhostESP.bin
+
+            get_cfg() { sed -nE "s/^#define $1 \"([^\"]*)\"/\1/p" build/config/sdkconfig.h; }
+            FLASH_MODE=$(get_cfg CONFIG_ESPTOOLPY_FLASHMODE)
+            FLASH_FREQ=$(get_cfg CONFIG_ESPTOOLPY_FLASHFREQ)
+            FLASH_MODE=${FLASH_MODE:-dio}
+            FLASH_FREQ=${FLASH_FREQ:-80m}
+
+            if command -v esptool.py >/dev/null 2>&1; then
+              esptool.py --chip esp32c5 merge_bin \
+                --output artifacts/merged.bin \
+                --flash_mode "${FLASH_MODE}" \
+                --flash_freq "${FLASH_FREQ}" \
+                --flash_size 32MB \
+                0x2000 artifacts/bootloader.bin \
+                0x8000 artifacts/partition-table.bin \
+                0xd000 artifacts/ota_data_initial.bin \
+                0x10000 artifacts/GhostESP.bin
+            else
+              python3 -m esptool --chip esp32c5 merge_bin \
+                --output artifacts/merged.bin \
+                --flash_mode "${FLASH_MODE}" \
+                --flash_freq "${FLASH_FREQ}" \
+                --flash_size 32MB \
+                0x2000 artifacts/bootloader.bin \
+                0x8000 artifacts/partition-table.bin \
+                0xd000 artifacts/ota_data_initial.bin \
+                0x10000 artifacts/GhostESP.bin
+            fi
+
+            chmod -R a+rX artifacts
+            ls -lh artifacts/
+
+      - name: Upload firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghostesp-esp32c5-32mb
+          path: |
+            artifacts/bootloader.bin
+            artifacts/partition-table.bin
+            artifacts/ota_data_initial.bin
+            artifacts/GhostESP.bin
+            artifacts/merged.bin
+          if-no-files-found: error

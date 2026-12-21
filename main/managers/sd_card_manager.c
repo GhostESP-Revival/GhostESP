@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_private/esp_gpio_reserve.h"
 #include "esp_vfs_fat.h"
+#include "esp_littlefs.h"
 #include "diskio_impl.h"
 #include "diskio_sdmmc.h"
 #include "vendor/drivers/CH422G.h"
@@ -64,8 +65,9 @@ static bool s_ghostcam_dirs_ensured = false;
 static bool s_spi_bus_initialized = false;
 static bool s_spi_bus_owned_by_sd = false;
 static int s_spi_host_id = -1;
-typedef enum { MOUNT_NONE = 0, MOUNT_VIRTUAL, MOUNT_SDMMC, MOUNT_SPI } sd_mount_type_t;
+typedef enum { MOUNT_NONE = 0, MOUNT_VIRTUAL, MOUNT_LITTLEFS, MOUNT_SDMMC, MOUNT_SPI } sd_mount_type_t;
 static sd_mount_type_t s_mount_type = MOUNT_NONE;
+static bool s_littlefs_mounted = false;
 #if defined(CONFIG_CROWPANEL_ADVANCED_P4)
 static sd_pwr_ctrl_handle_t s_crowpanel_sd_power = NULL;
 #endif
@@ -608,6 +610,17 @@ static void sd_card_update_cached_stats(void) {
         s_cached_stats.valid = false;
         return;
     }
+    if (s_littlefs_mounted) {
+        size_t total_bytes = 0, used_bytes = 0;
+        esp_err_t ret = esp_littlefs_info("storage", &total_bytes, &used_bytes);
+        if (ret == ESP_OK && total_bytes > 0) {
+            s_cached_stats.used_pct = (int)(((uint64_t)used_bytes * 100) / total_bytes);
+            if (s_cached_stats.used_pct < 0) s_cached_stats.used_pct = 0;
+            if (s_cached_stats.used_pct > 100) s_cached_stats.used_pct = 100;
+            s_cached_stats.valid = true;
+        }
+        return;
+    }
     uint64_t total_bytes = 0, free_bytes = 0;
     esp_err_t ret = esp_vfs_fat_info("/mnt", &total_bytes, &free_bytes);
     if (ret == ESP_OK && total_bytes > 0) {
@@ -683,6 +696,71 @@ static void unmount_virtual_storage(void) {
     status_display_show_status("Virtual SD Off");
 }
 #endif
+
+static esp_err_t mount_littlefs_fallback(void) {
+    if (s_littlefs_mounted) {
+        sd_card_manager.is_initialized = true;
+        s_mount_type = MOUNT_LITTLEFS;
+        return ESP_OK;
+    }
+
+    const esp_partition_t *storage_partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, "storage");
+    if (!storage_partition) {
+        ESP_LOGW(TAG, "LittleFS fallback skipped: no 'storage' littlefs partition found");
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    // Ensure any partial SD VFS registration on /mnt or /mnt/ghostesp is cleaned up
+    // before registering LittleFS so there is no ESP_ERR_INVALID_STATE conflict.
+    if (sd_card_manager.card != NULL) {
+        esp_vfs_fat_sdcard_unmount(SD_MOUNT_POINT, sd_card_manager.card);
+        sd_card_manager.card = NULL;
+    }
+    (void)esp_vfs_fat_unregister_path(SD_GHOSTESP_ROOT);
+    (void)esp_vfs_fat_unregister_path(SD_MOUNT_POINT);
+    if (esp_littlefs_mounted("storage")) {
+        esp_vfs_littlefs_unregister("storage");
+    }
+
+    const esp_vfs_littlefs_conf_t conf = {
+        .base_path = SD_GHOSTESP_ROOT,
+        .partition_label = "storage",
+        .format_if_mount_failed = true,
+        .dont_mount = false,
+    };
+
+    esp_err_t ret = esp_vfs_littlefs_register(&conf);
+    if (ret != ESP_OK) {
+        if (ret == ESP_FAIL) {
+            ESP_LOGE(TAG, "Failed to mount or format LittleFS partition 'storage'");
+        } else if (ret == ESP_ERR_NOT_FOUND) {
+            ESP_LOGE(TAG, "Failed to find LittleFS partition 'storage'");
+        } else {
+            ESP_LOGE(TAG, "Failed to initialize LittleFS (%s)", esp_err_to_name(ret));
+        }
+        return ret;
+    }
+
+    s_littlefs_mounted = true;
+    sd_card_manager.card = NULL;
+    sd_card_manager.is_initialized = true;
+    s_mount_type = MOUNT_LITTLEFS;
+
+    size_t total = 0, used = 0;
+    if (esp_littlefs_info(conf.partition_label, &total, &used) == ESP_OK) {
+        ESP_LOGI(TAG, "LittleFS fallback mounted at %s (total: %u KB, used: %u KB)",
+                 SD_GHOSTESP_ROOT, (unsigned)(total / 1024), (unsigned)(used / 1024));
+    } else {
+        ESP_LOGI(TAG, "LittleFS fallback mounted at %s", SD_GHOSTESP_ROOT);
+    }
+
+    sd_card_update_cached_stats();
+    sd_card_setup_directory_structure();
+    status_display_show_status("Flash FS OK");
+    toast_show("Internal flash mounted", TOAST_SUCCESS);
+    return ESP_OK;
+}
 
 void list_files_recursive(const char *dirname, int level) {
   DIR *dir = opendir(dirname);
@@ -875,6 +953,9 @@ esp_err_t sd_card_init(void) {
       s_crowpanel_sd_power = NULL;
     }
 #endif
+    if (mount_littlefs_fallback() == ESP_OK) {
+      return ESP_OK;
+    }
     toast_show("SD mount failed", TOAST_ERROR);
     return ret;
   }
@@ -930,6 +1011,9 @@ esp_err_t sd_card_init(void) {
              esp_err_to_name(ret));
     }
     sd_card_manager.card = NULL;
+    if (mount_littlefs_fallback() == ESP_OK) {
+      return ESP_OK;
+    }
     toast_show("SD mount failed", TOAST_ERROR);
     return ret;
   }
@@ -1135,7 +1219,13 @@ esp_err_t sd_card_init(void) {
       sd_spi_bus_track(SPI2_HOST, false);
     } else {
       shared_spi_guard_resume_lvgl_if_needed(shared_spi_guard_active, false);
+      if (display_was_suspended) {
+        display_spi_resume_after_sd();
+      }
       printf("Failed to initialize SPI bus: %s\n", esp_err_to_name(bus_ret));
+      if (mount_littlefs_fallback() == ESP_OK) {
+        return ESP_OK;
+      }
       return bus_ret;
     }
   }
@@ -1280,6 +1370,9 @@ esp_err_t sd_card_init(void) {
       display_spi_resume_after_sd();
     }
     sd_card_manager.card = NULL;
+    if (mount_littlefs_fallback() == ESP_OK) {
+      return ESP_OK;
+    }
     toast_show("SD mount failed", TOAST_ERROR);
     return ret;
   }
@@ -1307,6 +1400,9 @@ esp_err_t sd_card_init(void) {
   if (ret != ESP_OK) {
       // Restore backup config if init failed with loaded pins
       sd_card_manager = backup_config;
+      if (mount_littlefs_fallback() == ESP_OK) {
+        return ESP_OK;
+      }
       printf("SD Card init failed with loaded pins. Check configuration.\n");
       toast_show("SD mount failed", TOAST_ERROR);
       // Optionally: attempt init with known defaults here as a fallback?
@@ -1608,6 +1704,36 @@ static void sd_card_auto_jit_end(sd_card_auto_jit_guard_t *guard) {
 }
 
 void sd_card_unmount_with_context(sd_unmount_context_t context) {
+  if (s_littlefs_mounted) {
+    esp_vfs_littlefs_unregister("storage");
+    s_littlefs_mounted = false;
+    sd_card_manager.is_initialized = false;
+    sd_card_manager.card = NULL;
+    s_mount_type = MOUNT_NONE;
+    s_sd_jit_mount_depth = 0;
+    s_sd_jit_display_suspended = false;
+
+    switch (context) {
+      case SD_UNMOUNT_CONTEXT_JIT:
+        status_display_show_status("Flash FS Idle");
+        break;
+      case SD_UNMOUNT_CONTEXT_USER:
+        status_display_show_status("Flash FS Off");
+        toast_show("Internal flash unmounted", TOAST_INFO);
+        break;
+      case SD_UNMOUNT_CONTEXT_ERROR:
+        status_display_show_status("Flash FS Err");
+        break;
+      case SD_UNMOUNT_CONTEXT_SHUTDOWN:
+        break;
+      default:
+        status_display_show_status("Flash FS Off");
+        break;
+    }
+    ghostcam_manager_sd_mount_end();
+    return;
+  }
+
 #if defined(CONFIG_IS_S3TWATCH) || defined(CONFIG_IS_ATOMS3R)
   if (s_virtual_storage_mounted) {
     unmount_virtual_storage();
@@ -1931,8 +2057,12 @@ esp_err_t sd_card_create_directory(const char *path) {
   }
   esp_err_t ret = ESP_OK;
 
+  if (s_littlefs_mounted && strcmp(path, SD_GHOSTESP_ROOT) == 0) {
+    goto cleanup;
+  }
+
   if (sd_card_exists(path)) {
-    if (!has_full_permissions(path)) {
+    if (!s_littlefs_mounted && !has_full_permissions(path)) {
       printf("Directory %s does not have full permissions. Deleting and "
              "recreating.\n",
              path);
@@ -1969,6 +2099,10 @@ bool sd_card_exists(const char *path) {
   sd_card_auto_jit_guard_t guard;
   if (!sd_card_auto_jit_begin(&guard)) {
     return false;
+  }
+  if (s_littlefs_mounted && strcmp(path, SD_GHOSTESP_ROOT) == 0) {
+    sd_card_auto_jit_end(&guard);
+    return true;
   }
   struct stat st;
   bool found = stat(path, &st) == 0;
@@ -2332,6 +2466,20 @@ read_error:
 }
 
 void sd_card_print_config() {
+  if (s_littlefs_mounted) {
+    printf("Storage Configuration: Internal LittleFS Fallback\n");
+    printf("Mount Point: %s\n", SD_GHOSTESP_ROOT);
+    printf("Storage Type: Internal Flash Partition (LittleFS)\n");
+
+    const esp_partition_t *storage_partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, "storage");
+    if (storage_partition) {
+      printf("Partition Size: %lu KB\n", (unsigned long)(storage_partition->size / 1024));
+      printf("Partition Offset: 0x%lx\n", (unsigned long)storage_partition->address);
+    }
+    return;
+  }
+
 #if defined(CONFIG_IS_S3TWATCH) || defined(CONFIG_IS_ATOMS3R)
   if (s_virtual_storage_mounted) {
     printf("Storage Configuration: Virtual Flash Storage\n");
@@ -2363,6 +2511,9 @@ void sd_card_print_config() {
 }
 
 bool sd_card_is_virtual_storage() {
+  if (s_littlefs_mounted) {
+    return true;
+  }
 #if defined(CONFIG_IS_S3TWATCH) || defined(CONFIG_IS_ATOMS3R)
   return s_virtual_storage_mounted;
 #else
