@@ -132,8 +132,8 @@ void handle_camerastream_cmd(int argc, char **argv) {
         glog("  camerastream quality <1-100>    - Set JPEG quality\n");
         glog("  camerastream resolution <name>  - Set resolution\n");
         glog("  camerastream fps <1-30>         - Set target FPS\n");
-        glog("  camerastream vflip <on|off>     - Flip image vertically\n");
-        glog("  camerastream mirror <on|off>    - Mirror image horizontally\n");
+        glog("  camerastream vflip <on|off>     - Set browser default for vertical flip\n");
+        glog("  camerastream mirror <on|off>    - Set browser default for horizontal mirror\n");
         glog("  Resolutions: QQVGA QVGA VGA SVGA XGA SXGA UXGA\n");
         return;
     }
@@ -154,8 +154,8 @@ void handle_camerastream_cmd(int argc, char **argv) {
         glog("  Quality:    %d\n", st.quality);
         glog("  Resolution: %d (config)\n", st.frame_size);
         glog("  Target FPS: %d\n", st.fps_target);
-        glog("  Vertical Flip: %s\n", st.vflip ? "on" : "off");
-        glog("  Horizontal Mirror: %s\n", st.hmirror ? "on" : "off");
+        glog("  Browser default vertical flip: %s\n", st.vflip ? "on" : "off");
+        glog("  Browser default horizontal mirror: %s\n", st.hmirror ? "on" : "off");
         glog("  PSRAM:      %s\n", st.using_psram ? "YES" : "NO");
         glog("  Client:     %s\n", st.client_count > 0 ? "connected" : "none");
         glog("  Frames:     %d\n", st.frames_sent);

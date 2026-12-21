@@ -7,13 +7,17 @@
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_heap_caps.h"
+#include "esp_rom_crc.h"
 #include "esp_timer.h"
+#include "psa/crypto.h"
 #include "managers/wifi_manager.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <fcntl.h>
+#include <dirent.h>
+#include <errno.h>
 #include <unistd.h>
 #include <string.h>
 #include <strings.h>
@@ -24,6 +28,7 @@
 
 #define MOTION_NVS_NAMESPACE "motion_cfg"
 #define MOTION_NVS_WEBHOOK_KEY "webhook_url"
+#define MOTION_NVS_ORIENTATION_KEY "webhook_orient"
 #define MOTION_NVS_CAPTURE_MODE_KEY "cap_mode"
 #define MOTION_NVS_FLASH_MODE_KEY "flash_mode"
 #define MOTION_NVS_CLIP_SECONDS_KEY "clip_sec"
@@ -31,7 +36,7 @@
 static void load_webhook_from_nvs(void);
 static portMUX_TYPE webhook_lock = portMUX_INITIALIZER_UNLOCKED;
 static void load_motion_settings_from_nvs(void);
-static void save_motion_setting_u8(const char *key, uint8_t value);
+static esp_err_t save_motion_setting_u8(const char *key, uint8_t value);
 
 static TaskHandle_t motion_task_handle = NULL;
 static uint8_t *prev_frame_buf = NULL;
@@ -63,6 +68,23 @@ static volatile bool s_motion_task_exited = true;
 #define MOTION_HYSTERESIS_PERCENT 3
 #define MOTION_CAPTURES_DIR "/mnt/ghostesp/captures"
 #define MOTION_TIME_VALID_EPOCH 1700000000LL
+#define OUTBOX_ROOT SD_GHOSTESP_ROOT "/outbox"
+#define OUTBOX_LIMIT 32
+#define OUTBOX_MAX_JPEG (256U * 1024U)
+#define OUTBOX_MAGIC 0x31514347U  /* GCQ1 */
+
+/* Fixed-width disk format. No URL, tokens, pointers or variable-length strings. */
+typedef struct {
+    uint32_t magic;
+    uint32_t event;
+    uint32_t epoch;
+    uint32_t length;
+    uint32_t crc;
+    uint16_t changed_tenths;
+    uint8_t orientation;
+    uint8_t reserved;
+} OutboxRecord;
+_Static_assert(sizeof(OutboxRecord) == 24, "Unexpected outbox record layout");
 
 typedef struct {
     uint8_t *data;
@@ -77,8 +99,11 @@ typedef struct {
     time_t detected_at;
     float changed_pct;
     bool include_image;
+    uint8_t orientation;
     uint8_t *jpeg;
     size_t jpeg_len;
+    char path[80];
+    OutboxRecord record;
 } WebhookJob;
 
 MotionDetectorState g_motion_detector = {
@@ -106,8 +131,14 @@ MotionDetectorState g_motion_detector = {
 
 /* One TLS worker at a time. Only confirmed posts consume the alert cooldown. */
 static bool webhook_busy;
+static uint8_t webhook_orientation = 1;
 static int64_t last_webhook_us;
 static int64_t rate_limited_until_us;
+/* The timer only starts a short-lived worker when images might be pending. */
+static esp_timer_handle_t outbox_timer;
+static bool outbox_pending;
+static int64_t outbox_retry_us;
+static unsigned outbox_backoff_s;
 
 static camera_config_t motion_make_camera_config(pixformat_t format,
                                                  framesize_t frame_size,
@@ -888,15 +919,10 @@ static WebhookJob *prepare_motion_webhook(float pct)
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&webhook_lock);
     bool enabled = g_motion_detector.webhook_enabled;
-    bool busy = webhook_busy;
-    int wait_seconds = webhook_wait_seconds_locked(now);
+    bool defer = webhook_busy || webhook_wait_seconds_locked(now);
+    bool can_queue = outbox_timer && g_motion_detector.send_discord_image;
     portEXIT_CRITICAL(&webhook_lock);
-    if (!enabled) return NULL;
-    if (busy || wait_seconds) {
-        if (busy) glog("[MOTION] Discord skipped, previous alert still in progress\n");
-        else glog("[MOTION] Discord skipped, %d s of cooldown left\n", wait_seconds);
-        return NULL;
-    }
+    if (!enabled || (defer && !can_queue)) return NULL;
 
     WebhookJob *job = heap_caps_calloc(1, sizeof(*job), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!job) job = calloc(1, sizeof(*job));
@@ -910,7 +936,7 @@ static WebhookJob *prepare_motion_webhook(float pct)
     portENTER_CRITICAL(&webhook_lock);
     strlcpy(job->url, g_motion_detector.webhook_url, sizeof(job->url));
     job->include_image = g_motion_detector.send_discord_image;
-    webhook_busy = job->url[0] != '\0';
+    job->orientation = webhook_orientation;
     portEXIT_CRITICAL(&webhook_lock);
     if (!job->url[0]) {
         free(job);
@@ -926,9 +952,183 @@ static bool webhook_current(const WebhookJob *job)
 {
     portENTER_CRITICAL(&webhook_lock);
     bool current = strcmp(job->url, g_motion_detector.webhook_url) == 0 &&
-                   (!job->jpeg || g_motion_detector.send_discord_image);
+                   (!job->jpeg_len || g_motion_detector.send_discord_image);
     portEXIT_CRITICAL(&webhook_lock);
     return current;
+}
+
+/* Only the detector writes new records. The uploader only reads final names
+ * and removes a record after acknowledgement. Both hold a JIT mount reference
+ * during file I/O, never while waiting for Wi-Fi, TLS setup or retry delays. */
+static bool outbox_mount(bool *suspended)
+{
+    if (sd_card_usb_msc_active() ||
+        (!sd_card_needs_jit_mount() && !sd_card_manager.is_initialized)) return false;
+    return sd_card_jit_begin(suspended, false);
+}
+
+static bool outbox_directory(const char *url, char *dir, size_t capacity)
+{
+    /* Bind a backlog to its original destination without storing the URL. */
+    uint8_t digest[32];
+    size_t used = 0;
+    if (psa_crypto_init() != PSA_SUCCESS ||
+        psa_hash_compute(PSA_ALG_SHA_256, (const uint8_t *)url, strlen(url),
+                         digest, sizeof(digest), &used) != PSA_SUCCESS || used != sizeof(digest)) {
+        return false;
+    }
+    static const char hex[] = "0123456789abcdef";
+    size_t pos = strlcpy(dir, OUTBOX_ROOT "/", capacity);
+    if (pos + 32 >= capacity) return false;
+    for (unsigned i = 0; i < 16; i++) {
+        dir[pos++] = hex[digest[i] >> 4];
+        dir[pos++] = hex[digest[i] & 15];
+    }
+    dir[pos] = '\0';
+    return true;
+}
+
+typedef struct {
+    unsigned count;
+    unsigned rejected;
+    uint32_t oldest;
+    uint32_t newest;
+} OutboxIndex;
+
+static bool outbox_scan(const char *dir, OutboxIndex *index)
+{
+    *index = (OutboxIndex){0};
+    DIR *d = opendir(dir);
+    if (!d) return errno == ENOENT;
+    struct dirent *entry;
+    errno = 0;
+    while ((entry = readdir(d)) != NULL) {
+        const char *name = entry->d_name;
+        if (strlen(name) != 12 || strspn(name, "0123456789abcdefABCDEF") != 8) continue;
+        uint32_t seq = (uint32_t)strtoul(name, NULL, 16);
+        if (strcasecmp(name + 8, ".GCQ") == 0) {
+            if (!index->count || seq < index->oldest) index->oldest = seq;
+            index->count++;
+        } else if (strcasecmp(name + 8, ".BAD") == 0) {
+            index->rejected++;
+        } else continue;
+        if (seq > index->newest) index->newest = seq;
+    }
+    bool ok = errno == 0;
+    closedir(d);
+    return ok;
+}
+
+static bool outbox_mkdir(const char *path)
+{
+    return mkdir(path, 0777) == 0 || errno == EEXIST;
+}
+
+static bool outbox_push(const WebhookJob *job)
+{
+    if (!job->jpeg || job->jpeg_len < 4 || job->jpeg_len > OUTBOX_MAX_JPEG ||
+        job->jpeg[0] != 0xff || job->jpeg[1] != 0xd8) return false;
+    char dir[64], temp[80], path[80];
+    bool suspended = false;
+    if (!outbox_directory(job->url, dir, sizeof(dir)) || !outbox_mount(&suspended)) return false;
+    bool ok = false;
+    OutboxIndex index;
+    if (!outbox_mkdir(SD_GHOSTESP_ROOT) || !outbox_mkdir(OUTBOX_ROOT) ||
+        !outbox_mkdir(dir) || !outbox_scan(dir, &index)) goto done;
+    if (index.count + index.rejected >= OUTBOX_LIMIT || index.newest == UINT32_MAX) {
+        glog("[MOTION] Discord outbox full, keeping older photos\n");
+        goto done;
+    }
+    snprintf(path, sizeof(path), "%s/%08X.GCQ", dir, (unsigned)(index.newest + 1));
+    snprintf(temp, sizeof(temp), "%s/PENDING.TMP", dir);
+    OutboxRecord record = {
+        .magic = OUTBOX_MAGIC, .event = job->event,
+        .epoch = job->detected_at >= MOTION_TIME_VALID_EPOCH ? (uint32_t)job->detected_at : 0,
+        .length = job->jpeg_len, .orientation = job->orientation,
+        .changed_tenths = (uint16_t)(job->changed_pct * 10 + 0.5f),
+        .crc = esp_rom_crc32_le(0, job->jpeg, job->jpeg_len),
+    };
+    MotionFile file = { .fd = open(temp, O_CREAT | O_WRONLY | O_TRUNC, 0666) };
+    if (file.fd < 0) goto done;
+    ok = motion_file_write(&file, &record, sizeof(record)) &&
+         motion_file_write(&file, job->jpeg, job->jpeg_len);
+    ok = motion_file_finish(&file, temp, ok);
+    if (ok && rename(temp, path) != 0) {
+        remove(temp);
+        ok = false;
+    }
+    if (ok) glog("[MOTION] Discord #%d queued on SD\n", job->event);
+done:
+    sd_card_jit_end(suspended);
+    return ok;
+}
+
+typedef enum { OUTBOX_EMPTY, OUTBOX_READY, OUTBOX_RETRY, OUTBOX_INVALID } OutboxResult;
+
+static OutboxResult outbox_peek(WebhookJob *job, bool *more)
+{
+    char dir[64];
+    bool suspended = false;
+    if (!outbox_directory(job->url, dir, sizeof(dir)) || !outbox_mount(&suspended)) return OUTBOX_RETRY;
+    OutboxResult result = OUTBOX_RETRY;
+    OutboxIndex index;
+    if (!outbox_scan(dir, &index)) goto done;
+    if (!index.count) {
+        result = OUTBOX_EMPTY;
+        goto done;
+    }
+    *more = index.count > 1;
+    snprintf(job->path, sizeof(job->path), "%s/%08X.GCQ", dir, (unsigned)index.oldest);
+    struct stat st;
+    if (stat(job->path, &st) != 0) goto done;
+    int fd = open(job->path, O_RDONLY);
+    if (fd < 0) goto done;
+    OutboxRecord *r = &job->record;
+    ssize_t n = read(fd, r, sizeof(*r));
+    close(fd);
+    if (n < 0 || (n < (ssize_t)sizeof(*r) && n != st.st_size)) goto done;
+    if (n != (ssize_t)sizeof(*r) || r->magic != OUTBOX_MAGIC || r->length < 4 || r->length > OUTBOX_MAX_JPEG ||
+        st.st_size != (off_t)(sizeof(*r) + r->length) || r->changed_tenths > 1000 ||
+        r->orientation < 1 || r->orientation > 8) {
+        result = OUTBOX_INVALID;
+        goto done;
+    }
+    job->event = r->event;
+    job->detected_at = r->epoch;
+    job->changed_pct = r->changed_tenths / 10.0f;
+    job->orientation = r->orientation;
+    job->jpeg_len = r->length;
+    result = OUTBOX_READY;
+done:
+    sd_card_jit_end(suspended);
+    return result;
+}
+
+static bool outbox_retire(const WebhookJob *job, bool delivered)
+{
+    bool suspended = false;
+    if (!outbox_mount(&suspended)) return false;
+    bool ok = false;
+    /* A card could have been swapped during the HTTP request. */
+    int fd = open(job->path, O_RDONLY);
+    if (fd >= 0) {
+        OutboxRecord current = {0};
+        ssize_t n = read(fd, &current, sizeof(current));
+        close(fd);
+        if ((n == (ssize_t)sizeof(current) || (!delivered && n >= 0)) && !memcmp(&current, &job->record, sizeof(current))) {
+            if (delivered) {
+                ok = remove(job->path) == 0;
+            } else {
+                char bad[sizeof(job->path)];
+                strlcpy(bad, job->path, sizeof(bad));
+                strcpy(strrchr(bad, '.'), ".BAD");
+                ok = rename(job->path, bad) == 0;
+                if (ok) glog("[MOTION] Discord image set aside: %s\n", bad);
+            }
+        }
+    }
+    sd_card_jit_end(suspended);
+    return ok;
 }
 
 static void finish_webhook(WebhookJob *job, bool delivered)
@@ -969,8 +1169,43 @@ static bool webhook_write(esp_http_client_handle_t client, const void *data, siz
     return true;
 }
 
-/* Return the HTTP status, or zero for a transport failure. Stream the original
- * JPEG in bounded chunks instead of allocating another image-sized body. */
+/* Only the image body needs the SD bus. The first two bytes (SOI) are
+ * already in the request when an EXIF segment is being inserted. */
+static OutboxResult outbox_send(esp_http_client_handle_t client, const WebhookJob *job, size_t offset)
+{
+    bool suspended = false;
+    if (!outbox_mount(&suspended)) return OUTBOX_RETRY;
+    OutboxResult result = OUTBOX_RETRY;
+    int fd = open(job->path, O_RDONLY);
+    if (fd < 0) goto done;
+    OutboxRecord current;
+    if (read(fd, &current, sizeof(current)) != (ssize_t)sizeof(current) ||
+        memcmp(&current, &job->record, sizeof(current))) goto done;
+
+    uint8_t buf[1024];
+    uint32_t crc = 0;
+    size_t left = job->jpeg_len;
+    while (left) {
+        size_t n = left < sizeof(buf) ? left : sizeof(buf);
+        if (read(fd, buf, n) != (ssize_t)n) goto done;
+        crc = esp_rom_crc32_le(crc, buf, n);
+        if ((left == job->jpeg_len && (buf[0] != 0xff || buf[1] != 0xd8)) ||
+            (left == n && crc != current.crc)) {
+            result = OUTBOX_INVALID;
+            goto done;
+        }
+        if (!webhook_current(job) || !webhook_write(client, buf + offset, n - offset)) goto done;
+        left -= n;
+        offset = 0;
+    }
+    result = OUTBOX_READY;
+done:
+    if (fd >= 0) close(fd);
+    sd_card_jit_end(suspended);
+    return result;
+}
+
+/* Return HTTP status, zero on transport failure, or -1 for a corrupt SD image. */
 static int post_webhook(const WebhookJob *job, int *retry_ms)
 {
     static const char head[] =
@@ -994,7 +1229,7 @@ static int post_webhook(const WebhookJob *job, int *retry_ms)
         "\"description\":\"%.1f%% of the scene changed\",\"color\":16753920,"
         "\"footer\":{\"text\":\"GhostCam  |  Event #%d\"}%s%s}]}",
         job->changed_pct, job->event, timestamp,
-        job->jpeg ? ",\"image\":{\"url\":\"attachment://motion.jpg\"}" : "");
+        job->jpeg_len ? ",\"image\":{\"url\":\"attachment://motion.jpg\"}" : "");
     if (n <= 0 || (size_t)n >= sizeof(payload)) return 0;
 
     /* UI URLs have no query. Preserve any explicit query supplied by CLI. */
@@ -1015,26 +1250,59 @@ static int post_webhook(const WebhookJob *job, int *retry_ms)
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) return 0;
 
-    const char *type = job->jpeg ? "multipart/form-data; boundary=" MOTION_DISCORD_BOUNDARY
+    const char *type = job->jpeg_len ? "multipart/form-data; boundary=" MOTION_DISCORD_BOUNDARY
                                  : "application/json";
-    size_t len = (size_t)n;
-    if (job->jpeg) len += (sizeof(head) - 1) + (sizeof(file) - 1) + job->jpeg_len + (sizeof(tail) - 1);
+    /* The browser calculates the EXIF orientation. Insert a single APP1
+     * segment after SOI without copying the frame or changing its pixels. */
+    const uint8_t exif[] = {
+        0xff, 0xe1, 0x00, 0x22, 'E', 'x', 'i', 'f', 0, 0,
+        'I', 'I', 42, 0, 8, 0, 0, 0, 1, 0,
+        0x12, 0x01, 3, 0, 1, 0, 0, 0, job->orientation, 0, 0, 0,
+        0, 0, 0, 0
+    };
+    static const uint8_t soi[] = {0xff, 0xd8};
+    bool orient = job->jpeg_len >= 2 && job->orientation > 1 && job->orientation <= 8 &&
+                  (!job->jpeg || memcmp(job->jpeg, soi, sizeof(soi)) == 0);
+    size_t len = (size_t)n + (orient ? sizeof(exif) : 0);
+    if (job->jpeg_len) len += (sizeof(head) - 1) + (sizeof(file) - 1) + job->jpeg_len + (sizeof(tail) - 1);
     int status = 0;
     if (esp_http_client_set_header(client, "Content-Type", type) != ESP_OK ||
         esp_http_client_open(client, (int)len) != ESP_OK || !webhook_current(job)) goto cleanup;
-    if (job->jpeg && !webhook_write(client, head, sizeof(head) - 1)) goto cleanup;
+    if (job->jpeg_len && !webhook_write(client, head, sizeof(head) - 1)) goto cleanup;
     if (!webhook_write(client, payload, (size_t)n)) goto cleanup;
-    if (job->jpeg) {
-        if (!webhook_write(client, file, sizeof(file) - 1) ||
-            !webhook_write(client, job->jpeg, job->jpeg_len) ||
-            !webhook_write(client, tail, sizeof(tail) - 1)) goto cleanup;
+    if (job->jpeg_len) {
+        if (!webhook_write(client, file, sizeof(file) - 1)) goto cleanup;
+        size_t offset = 0;
+        if (orient) {
+            if (!webhook_write(client, soi, sizeof(soi)) ||
+                !webhook_write(client, exif, sizeof(exif))) goto cleanup;
+            offset = sizeof(soi);
+        }
+        if (job->jpeg) {
+            if (!webhook_write(client, job->jpeg + offset, job->jpeg_len - offset)) goto cleanup;
+        } else {
+            OutboxResult result = outbox_send(client, job, offset);
+            if (result == OUTBOX_INVALID) status = -1;
+            if (result != OUTBOX_READY) goto cleanup;
+        }
+        if (!webhook_write(client, tail, sizeof(tail) - 1)) goto cleanup;
     }
     if (esp_http_client_fetch_headers(client) >= 0) {
-        status = esp_http_client_get_status_code(client);
+        int response = esp_http_client_get_status_code(client);
+        if (response > 0) status = response;  /* Keep transport errors retryable. */
     }
 cleanup:
     esp_http_client_cleanup(client);
     return status;
+}
+
+static void webhook_rate_limit(const WebhookJob *job, int retry_ms)
+{
+    if (!retry_ms) retry_ms = 5000;
+    int64_t until = esp_timer_get_time() + (int64_t)retry_ms * 1000;
+    portENTER_CRITICAL(&webhook_lock);
+    if (strcmp(job->url, g_motion_detector.webhook_url) == 0) rate_limited_until_us = until;
+    portEXIT_CRITICAL(&webhook_lock);
 }
 
 static void webhook_task(void *arg)
@@ -1057,10 +1325,7 @@ static void webhook_task(void *arg)
         }
         if (status == 429) {
             if (!retry_ms) retry_ms = 5000;
-            int64_t until = esp_timer_get_time() + (int64_t)retry_ms * 1000;
-            portENTER_CRITICAL(&webhook_lock);
-            if (strcmp(job->url, g_motion_detector.webhook_url) == 0) rate_limited_until_us = until;
-            portEXIT_CRITICAL(&webhook_lock);
+            webhook_rate_limit(job, retry_ms);
         } else if (status == 413 && job->jpeg) {
             free(job->jpeg);
             job->jpeg = NULL;
@@ -1082,9 +1347,121 @@ static void webhook_task(void *arg)
     vTaskDelete(NULL);
 }
 
+/* Retry a disk entry once per worker. Release the TLS task stack between
+ * attempts, including long Discord Retry-After intervals. */
+static void outbox_run(WebhookJob *job)
+{
+    bool more = false;
+    bool delivered = false;
+    bool retry = false;
+    int status = 0;
+    OutboxResult result = outbox_peek(job, &more);
+    if (result == OUTBOX_READY && webhook_current(job) &&
+        is_wifi_sta_connected() && wifi_manager_wait_for_valid_time(5000) && webhook_current(job)) {
+        int retry_ms = 0;
+        status = post_webhook(job, &retry_ms);
+        delivered = status >= 200 && status < 300;
+        if (status == 429) webhook_rate_limit(job, retry_ms);
+        glog("[MOTION] Discord SD #%d HTTP %d\n", job->event, status);
+    }
+    /* Quarantine corrupt files and permanent payload errors. An invalid
+     * destination or a transport error must not consume the backlog. */
+    if (delivered || result == OUTBOX_INVALID || status == -1 ||
+        status == 400 || status == 413 || status == 415 || status == 422) {
+        retry = !outbox_retire(job, delivered);
+        if (retry) glog("[MOTION] Could not retire Discord SD record\n");
+    } else if (result != OUTBOX_EMPTY) {
+        retry = true;
+    }
+
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&webhook_lock);
+    if (strcmp(job->url, g_motion_detector.webhook_url) == 0) {
+        /* Never clear the pending flag here. Another capture may have
+         * published a file since the worker took its directory snapshot. */
+        if (more || retry) outbox_pending = true;
+        if (delivered) last_webhook_us = now;
+        if (retry) {
+            unsigned delay = outbox_backoff_s ? outbox_backoff_s * 2 : 5;
+            if (result == OUTBOX_RETRY && delay < 60) delay = 60;
+            if (status == 401 || status == 403 || status == 404 || delay > 300) delay = 300;
+            outbox_backoff_s = delay;
+            outbox_retry_us = now + (int64_t)delay * 1000000;
+        } else {
+            outbox_backoff_s = 0;
+            outbox_retry_us = 0;
+        }
+    }
+    webhook_busy = false;
+    portEXIT_CRITICAL(&webhook_lock);
+}
+
+static void outbox_task(void *arg)
+{
+    (void)arg;
+    WebhookJob job = {0};
+    portENTER_CRITICAL(&webhook_lock);
+    strlcpy(job.url, g_motion_detector.webhook_url, sizeof(job.url));
+    bool enabled = g_motion_detector.webhook_enabled && g_motion_detector.send_discord_image;
+    if (!enabled) webhook_busy = false;
+    portEXIT_CRITICAL(&webhook_lock);
+    if (enabled) outbox_run(&job);
+    vTaskDelete(NULL);
+}
+
+static void outbox_kick(void *arg)
+{
+    (void)arg;
+    if (!is_wifi_sta_connected()) return;
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&webhook_lock);
+    bool start = outbox_pending && !webhook_busy && g_motion_detector.webhook_enabled &&
+                 g_motion_detector.send_discord_image && now >= outbox_retry_us &&
+                 webhook_wait_seconds_locked(now) == 0;
+    if (start) {
+        outbox_pending = false;
+        webhook_busy = true;
+    }
+    portEXIT_CRITICAL(&webhook_lock);
+    if (start && xTaskCreate(outbox_task, "disc_sd", 12288, NULL, 4, NULL) != pdPASS) {
+        portENTER_CRITICAL(&webhook_lock);
+        webhook_busy = false;
+        outbox_pending = true;
+        portEXIT_CRITICAL(&webhook_lock);
+    }
+}
+
 static void send_motion_webhook(WebhookJob *job)
 {
     if (!job) return;
+    if (!webhook_current(job)) {
+        free(job->jpeg);
+        free(job);
+        return;
+    }
+    if (job->jpeg && outbox_timer && outbox_push(job)) {
+        portENTER_CRITICAL(&webhook_lock);
+        outbox_pending = true;
+        portEXIT_CRITICAL(&webhook_lock);
+        free(job->jpeg);
+        free(job);
+        outbox_kick(NULL);
+        return;
+    }
+
+    /* Text alerts and images without writable storage retain direct delivery. */
+    if (job->jpeg) glog("[MOTION] Discord SD queue unavailable, trying direct delivery\n");
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&webhook_lock);
+    bool start = !webhook_busy && webhook_wait_seconds_locked(now) == 0;
+    if (start) webhook_busy = true;
+    portEXIT_CRITICAL(&webhook_lock);
+    if (!start) {
+        glog("[MOTION] Discord #%d skipped, uploader busy or cooling down and no queue space\n", job->event);
+        free(job->jpeg);
+        free(job);
+        return;
+    }
     if (job->include_image && !job->jpeg) {
         glog("[MOTION] Color capture unavailable, sending text alert\n");
     }
@@ -1147,8 +1524,8 @@ static void motion_detection_task(void *arg)
             glog("[MOTION] #%d %.1f%% scene, %.1f%% peak region\n",
                  g_motion_detector.motion_count, score.scene_pct, score.region_pct);
 
-            /* The grayscale frame is only for comparison. Capture a color
-             * JPEG once if SD or a due image alert actually needs one. */
+            /* A pending upload must not suppress a new color capture when
+             * image alerts can be spooled to SD. */
             WebhookJob *job = prepare_motion_webhook(score.scene_pct);
             int mode = g_motion_detector.capture_mode;
             bool save_photo = mode == MOTION_CAPTURE_PHOTO || g_motion_detector.save_snapshots;
@@ -1217,6 +1594,20 @@ void motion_detector_init(void)
     rate_limited_until_us = 0;
     load_webhook_from_nvs();
     load_motion_settings_from_nvs();
+    outbox_pending = g_motion_detector.webhook_enabled;
+    if (!outbox_timer) {
+        const esp_timer_create_args_t timer = {
+            .callback = outbox_kick,
+            .name = "disc_retry",
+            .skip_unhandled_events = true,
+        };
+        if (esp_timer_create(&timer, &outbox_timer) != ESP_OK ||
+            esp_timer_start_periodic(outbox_timer, 3000000) != ESP_OK) {
+            if (outbox_timer) esp_timer_delete(outbox_timer);
+            outbox_timer = NULL;
+            glog("[MOTION] Discord SD retry timer unavailable, using direct delivery\n");
+        }
+    }
     (void)motion_detector_get_night_time(NULL);
     glog("[MOTION] Manager initialized\n");
 }
@@ -1327,17 +1718,20 @@ void motion_detector_set_discord_image(bool enabled)
 {
     portENTER_CRITICAL(&webhook_lock);
     g_motion_detector.send_discord_image = enabled;
+    if (enabled) outbox_pending = true;
     portEXIT_CRITICAL(&webhook_lock);
     glog("[MOTION] Discord image=%s\n", enabled ? "ON" : "OFF");
 }
 
-static void save_motion_setting_u8(const char *key, uint8_t value)
+static esp_err_t save_motion_setting_u8(const char *key, uint8_t value)
 {
     nvs_handle_t h;
-    if (nvs_open(MOTION_NVS_NAMESPACE, NVS_READWRITE, &h) != ESP_OK) return;
-    (void)nvs_set_u8(h, key, value);
-    (void)nvs_commit(h);
+    esp_err_t err = nvs_open(MOTION_NVS_NAMESPACE, NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    err = nvs_set_u8(h, key, value);
+    if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
+    return err;
 }
 
 static void load_motion_settings_from_nvs(void)
@@ -1345,6 +1739,9 @@ static void load_motion_settings_from_nvs(void)
     nvs_handle_t h;
     if (nvs_open(MOTION_NVS_NAMESPACE, NVS_READONLY, &h) != ESP_OK) return;
     uint8_t val = 0;
+    if (nvs_get_u8(h, MOTION_NVS_ORIENTATION_KEY, &val) == ESP_OK && val >= 1 && val <= 8) {
+        webhook_orientation = val;
+    }
     if (nvs_get_u8(h, MOTION_NVS_CAPTURE_MODE_KEY, &val) == ESP_OK &&
         val <= MOTION_CAPTURE_VIDEO) {
         g_motion_detector.capture_mode = val;
@@ -1358,6 +1755,18 @@ static void load_motion_settings_from_nvs(void)
         g_motion_detector.clip_seconds = val;
     }
     nvs_close(h);
+}
+
+esp_err_t motion_detector_set_webhook_orientation(uint8_t orientation)
+{
+    if (orientation < 1 || orientation > 8) return ESP_ERR_INVALID_ARG;
+    if (orientation == webhook_orientation) return ESP_OK;
+    esp_err_t err = save_motion_setting_u8(MOTION_NVS_ORIENTATION_KEY, orientation);
+    if (err != ESP_OK) return err;
+    portENTER_CRITICAL(&webhook_lock);
+    webhook_orientation = orientation;
+    portEXIT_CRITICAL(&webhook_lock);
+    return ESP_OK;
 }
 
 void motion_detector_set_capture_mode(int mode)
@@ -1429,6 +1838,9 @@ esp_err_t motion_detector_set_webhook(const char *url)
     portENTER_CRITICAL(&webhook_lock);
     strlcpy(g_motion_detector.webhook_url, url, sizeof(g_motion_detector.webhook_url));
     g_motion_detector.webhook_enabled = url[0] != '\0';
+    outbox_pending = g_motion_detector.webhook_enabled;
+    outbox_retry_us = 0;
+    outbox_backoff_s = 0;
     last_webhook_us = 0;
     rate_limited_until_us = 0;
     portEXIT_CRITICAL(&webhook_lock);

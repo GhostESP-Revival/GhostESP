@@ -61,9 +61,6 @@ static CameraStreamState stream_state = {
  * an active frame capture. */
 static int s_applied_frame_size = -1;
 static int s_applied_quality = -1;
-static int s_applied_vflip = -1;
-static int s_applied_hmirror = -1;
-static bool s_browser_vflip;
 static framesize_t s_sensor_max_frame_size = FRAMESIZE_UXGA;
 
 typedef struct {
@@ -190,31 +187,23 @@ static bool init_camera_stream(void) {
         return false;
     }
 
-    s_browser_vflip = false;
     sensor_t *s = esp_camera_sensor_get();
     if (s) {
         camera_sensor_info_t *info = esp_camera_sensor_get_info(&s->id);
         if (info) s_sensor_max_frame_size = info->max_size;
-        // The OV3660 can shift colour when its full-resolution readout is
-        // flipped. Keep the sensor orientation stable and flip in the page.
-        s_browser_vflip = s->id.PID == OV3660_PID && config.frame_size == FRAMESIZE_UXGA;
         s->set_brightness(s, 0);
         s->set_contrast(s, 1);
         // Keep the default colour matrix and use auto white balance at UXGA.
-        if (s_browser_vflip) {
+        if (s->id.PID == OV3660_PID && config.frame_size == FRAMESIZE_UXGA) {
             if (s->set_whitebal) s->set_whitebal(s, 1);
             if (s->set_wb_mode) s->set_wb_mode(s, 0);
         } else {
             s->set_saturation(s, 0);
         }
         s->set_sharpness(s, 1);
-        if (!s_browser_vflip && s->set_vflip && stream_state.vflip) s->set_vflip(s, 1);
-        if (s->set_hmirror && stream_state.hmirror) s->set_hmirror(s, 1);
     }
     s_applied_frame_size = stream_state.frame_size;
     s_applied_quality = stream_state.quality;
-    s_applied_vflip = stream_state.vflip ? 1 : 0;
-    s_applied_hmirror = stream_state.hmirror ? 1 : 0;
 
     stream_state.using_psram = has_psram;
 
@@ -241,8 +230,6 @@ static esp_err_t camera_deinit_locked(void) {
     }
     s_applied_frame_size = -1;
     s_applied_quality = -1;
-    s_applied_vflip = -1;
-    s_applied_hmirror = -1;
     stream_state.using_psram = false;
     return err;
 }
@@ -362,18 +349,20 @@ void camera_stream_set_fps(int fps) {
     glog("[CAM_STREAM] Target FPS set to %d\n", fps);
 }
 
+/* CLI defaults for browsers without a local preference. The sensor and
+ * raw MJPEG stream always keep their native orientation. */
 void camera_stream_set_vflip(bool enabled) {
     if (stream_state.vflip == enabled) return;
     stream_state.vflip = enabled;
     camera_save_setting("vflip", enabled);
-    glog("[CAM_STREAM] Vertical flip %s\n", enabled ? "on" : "off");
+    glog("[CAM_STREAM] Browser default vertical flip %s\n", enabled ? "on" : "off");
 }
 
 void camera_stream_set_hmirror(bool enabled) {
     if (stream_state.hmirror == enabled) return;
     stream_state.hmirror = enabled;
     camera_save_setting("hmirror", enabled);
-    glog("[CAM_STREAM] Horizontal mirror %s\n", enabled ? "on" : "off");
+    glog("[CAM_STREAM] Browser default horizontal mirror %s\n", enabled ? "on" : "off");
 }
 
 CameraStreamState camera_stream_get_state(void) {
@@ -467,18 +456,6 @@ static int camera_stream_apply_pending_config(void) {
             s_applied_quality = stream_state.quality;
         }
     }
-    int want_vflip = stream_state.vflip ? 1 : 0;
-    if (want_vflip != s_applied_vflip) {
-        if (s_browser_vflip || !s->set_vflip || s->set_vflip(s, want_vflip) == 0) {
-            s_applied_vflip = want_vflip;
-        }
-    }
-    int want_hmirror = stream_state.hmirror ? 1 : 0;
-    if (want_hmirror != s_applied_hmirror) {
-        if (!s->set_hmirror || s->set_hmirror(s, want_hmirror) == 0) {
-            s_applied_hmirror = want_hmirror;
-        }
-    }
     return 0;
 }
 
@@ -509,8 +486,9 @@ esp_err_t camera_stream_status_http_handler(httpd_req_t *req) {
     cJSON_AddNumberToObject(root, "quality", st.quality);
     cJSON_AddNumberToObject(root, "fps", st.fps_target);
     cJSON_AddBoolToObject(root, "vflip", st.vflip);
-    cJSON_AddBoolToObject(root, "browser_vflip", s_browser_vflip);
+    cJSON_AddBoolToObject(root, "browser_vflip", true);
     cJSON_AddBoolToObject(root, "hmirror", st.hmirror);
+    cJSON_AddBoolToObject(root, "browser_hmirror", true);
     cJSON_AddBoolToObject(root, "psram", st.using_psram);
     cJSON_AddBoolToObject(root, "client", st.client_count > 0);
     char *out = cJSON_PrintUnformatted(root);
@@ -906,6 +884,12 @@ esp_err_t camera_stream_motion_post_http_handler(httpd_req_t *req) {
         new_clip = (int)item->valuedouble;
     }
     // The URL contains a secret. Accept it only on POST and return status only.
+    cJSON *orientation = cJSON_GetObjectItemCaseSensitive(json, "webhook_orientation");
+    if (orientation && (!cJSON_IsNumber(orientation) || orientation->valuedouble != orientation->valueint ||
+                        orientation->valueint < 1 || orientation->valueint > 8)) {
+        cJSON_Delete(json);
+        return camera_send_json_error(req, "400 Bad Request", "Invalid webhook orientation.");
+    }
     item = cJSON_GetObjectItemCaseSensitive(json, "webhook_url");
     if (item) {
         if (!cJSON_IsNull(item) &&
@@ -919,6 +903,10 @@ esp_err_t camera_stream_motion_post_http_handler(httpd_req_t *req) {
             cJSON_Delete(json);
             return camera_send_json_error(req, "500 Internal Server Error", "Could not save the webhook.");
         }
+    }
+    if (orientation && motion_detector_set_webhook_orientation((uint8_t)orientation->valueint) != ESP_OK) {
+        cJSON_Delete(json);
+        return camera_send_json_error(req, "500 Internal Server Error", "Could not save the webhook orientation.");
     }
     cJSON_Delete(json);
 
@@ -1532,8 +1520,8 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "<label class=\"setting\"><span class=\"setting-head\">Resolution</span><select id=\"resolution\"><option value=\"QQVGA\">160 &times; 120</option><option value=\"QVGA\">320 &times; 240</option><option value=\"VGA\">640 &times; 480</option><option value=\"SVGA\" selected>800 &times; 600</option><option value=\"XGA\">1024 &times; 768</option><option value=\"SXGA\">1280 &times; 1024</option><option value=\"UXGA\">1600 &times; 1200</option></select></label>\n"
         "<label class=\"setting\"><span class=\"setting-head\">Frame rate</span><select id=\"fps\"><option value=\"5\">5 fps</option><option value=\"10\">10 fps</option><option value=\"15\" selected>15 fps</option><option value=\"20\">20 fps</option><option value=\"25\">25 fps</option><option value=\"30\">30 fps</option></select></label>\n"
         "<label class=\"setting\"><span class=\"setting-head\">JPEG quality <output id=\"qualityValue\" for=\"quality\">80%</output></span><input id=\"quality\" type=\"range\" min=\"10\" max=\"100\" step=\"1\" value=\"80\"></label>\n"
-        "<label class=\"setting\"><span class=\"setting-head\">Preview rotation</span><select id=\"previewRotation\"><option value=\"0\">0&deg; &middot; Original</option><option value=\"90\">90&deg; clockwise</option><option value=\"180\">180&deg;</option><option value=\"270\">90&deg; counterclockwise</option></select></label>\n"
-        "<div class=\"hint\">Rotation applies only to the preview on this device.</div>\n"
+        "<label class=\"setting\"><span class=\"setting-head\">Rotation</span><select id=\"previewRotation\"><option value=\"0\">0&deg; &middot; Original</option><option value=\"90\">90&deg; clockwise</option><option value=\"180\">180&deg;</option><option value=\"270\">90&deg; counterclockwise</option></select></label>\n"
+        "<div class=\"hint\">Rotation and flips apply to the preview, photos and videos. Changes also set the orientation for Discord photos.</div>\n"
         "<button class=\"toggle-row\" id=\"hmirror\" type=\"button\" aria-pressed=\"false\"><span>Horizontal Mirror</span><strong id=\"hmirrorState\">Off</strong></button>\n"
         "</div>\n"
         "<div class=\"tab-panel\" data-settings-panel=\"motion\" hidden>\n"
@@ -1579,10 +1567,10 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "</div></dialog>\n"
         "<script>\n"
         "(function(){\n"
-        "var stream=document.getElementById('stream'),loading=document.getElementById('loading'),statusEl=document.getElementById('status'),statusText=document.getElementById('statusText'),cameraApp=document.getElementById('cameraApp'),toggle=document.getElementById('toggle'),quality=document.getElementById('quality'),qualityValue=document.getElementById('qualityValue'),resolution=document.getElementById('resolution'),fps=document.getElementById('fps'),snapBtn=document.getElementById('snap'),shutterBtn=document.getElementById('shutter'),lightBtn=document.getElementById('light'),vflipBtn=document.getElementById('vflip'),hmirrorBtn=document.getElementById('hmirror'),hmirrorState=document.getElementById('hmirrorState'),modePhotoBtn=document.getElementById('mode-photo'),modeVideoBtn=document.getElementById('mode-video'),settingsBtn=document.getElementById('settings-btn'),settingsSheet=document.getElementById('settings-sheet'),settingsBackdrop=document.getElementById('sheet-backdrop'),settingsClose=document.getElementById('settings-close'),noticeEl=document.getElementById('notice'),desired=false,mode='photo',lightOn=false,lightSeq=0,vflipOn=false,hmirrorOn=false,startTimer=null,retryTimer=null,reloadTimer=null,noticeTimer=null,reconfiguring=false;\n"
+        "var stream=document.getElementById('stream'),loading=document.getElementById('loading'),statusEl=document.getElementById('status'),statusText=document.getElementById('statusText'),cameraApp=document.getElementById('cameraApp'),toggle=document.getElementById('toggle'),quality=document.getElementById('quality'),qualityValue=document.getElementById('qualityValue'),resolution=document.getElementById('resolution'),fps=document.getElementById('fps'),snapBtn=document.getElementById('snap'),shutterBtn=document.getElementById('shutter'),lightBtn=document.getElementById('light'),vflipBtn=document.getElementById('vflip'),hmirrorBtn=document.getElementById('hmirror'),hmirrorState=document.getElementById('hmirrorState'),modePhotoBtn=document.getElementById('mode-photo'),modeVideoBtn=document.getElementById('mode-video'),settingsBtn=document.getElementById('settings-btn'),settingsSheet=document.getElementById('settings-sheet'),settingsBackdrop=document.getElementById('sheet-backdrop'),settingsClose=document.getElementById('settings-close'),noticeEl=document.getElementById('notice'),desired=false,mode='photo',lightOn=false,lightSeq=0,startTimer=null,retryTimer=null,reloadTimer=null,noticeTimer=null,reconfiguring=false;\n"
         "var motionEnable=document.getElementById('motion-enable'),motionState=document.getElementById('motionState'),motionMode=document.getElementById('motionMode'),motionClip=document.getElementById('motionClip'),motionFlash=document.getElementById('motionFlash'),motionInfo=document.getElementById('motionInfo'),motionClipRow=document.getElementById('motionClipRow'),motionFlashRow=document.getElementById('motionFlashRow'),wifiStatus=document.getElementById('wifiStatus'),wifiError=document.getElementById('wifiError'),wifiScanBtn=document.getElementById('wifiScanBtn'),wifiOtherBtn=document.getElementById('wifiOtherBtn'),wifiList=document.getElementById('wifiList'),wifiJoin=document.getElementById('wifiJoin'),wifiSsid=document.getElementById('wifiSsid'),wifiPass=document.getElementById('wifiPass'),wifiConnectBtn=document.getElementById('wifiConnectBtn'),wifiCancelBtn=document.getElementById('wifiCancelBtn'),motionRunning=false,wifiScanning=false,wifiConnecting=false,wifiTimer=null,motionPollTimer=null,wifiPollFails=0;\n"
         "var lightSetting=document.getElementById('light-setting'),lightState=document.getElementById('lightState'),lightInfo=document.getElementById('lightInfo'),settingsTabButtons=document.querySelectorAll('[data-settings-tab]'),settingsPanels=document.querySelectorAll('[data-settings-panel]'),settingsTabName='camera';\n"
-        "var rotation=document.getElementById('previewRotation'),browserVflip=false;\n"
+        "var rotation=document.getElementById('previewRotation'),view,localFlip={},defaultFlip={vflip:false,hmirror:false};\n"
         "var webhookUrl=document.getElementById('webhookUrl'),webhookSave=document.getElementById('webhookSave'),webhookClear=document.getElementById('webhookClear'),webhookState=document.getElementById('webhookState'),webhookHint=document.getElementById('webhookHint'),webhookBusy=false;\n"
         "var START_DELAY=1500,RETRY_DELAY=2500;\n"
         "var REC_SUPPORTED=!!(window.MediaRecorder&&HTMLCanvasElement.prototype.captureStream);\n"
@@ -1641,25 +1629,66 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "function showLoading(on){loading.hidden=!on;}\n"
         "function streamReady(){return desired&&!stream.hidden&&stream.complete&&stream.naturalWidth>0;}\n"
         "function setActive(btn,on){if(!btn)return;btn.classList.toggle('active',on);btn.setAttribute('aria-pressed',on?'true':'false');}\n"
+        "var webhookEnabled=null,orientationPending=false,orientationSaving=false;\n"
+        "function syncOrientation(){\n"
+        "  if(!orientationPending||orientationSaving||webhookEnabled===null)return;\n"
+        "  orientationPending=false;if(!webhookEnabled)return;\n"
+        "  orientationSaving=true;\n"
+        "  saveMotion({webhook_orientation:view.exif}).catch(function(){showNotice('Discord orientation not saved',false);}).then(function(){orientationSaving=false;syncOrientation();});\n"
+        "}\n"
+        "function orientationChanged(){applyPreview();orientationPending=true;syncOrientation();}\n"
+        "function flipEnabled(key){return key in localFlip?localFlip[key]:defaultFlip[key];}\n"
         "function applyPreview(){\n"
         "  var angle=Number(rotation.value),swap=angle===90||angle===270,box=stream.parentElement;\n"
+        "  var horizontal=flipEnabled('hmirror'),vertical=flipEnabled('vflip');\n"
+        "  // Rotate first, then reflect in screen coordinates. CSS and canvas share this matrix.\n"
+        "  var x=horizontal?-1:1,y=vertical?-1:1;\n"
+        "  var cos=[1,0,-1,0][angle/90],sin=[0,1,0,-1][angle/90];\n"
+        "  view={a:x*cos,b:y*sin,c:-x*sin,d:y*cos,swap:swap};\n"
+        "  // EXIF rows are clockwise quarter turns. Columns are none, horizontal, vertical, both.\n"
+        "  view.exif=[[1,2,4,3],[6,5,7,8],[3,4,2,1],[8,7,5,6]][angle/90][(horizontal?1:0)+(vertical?2:0)];\n"
         "  stream.style.width=swap?box.clientHeight+'px':'100%';stream.style.height=swap?box.clientWidth+'px':'100%';\n"
-        "  stream.style.transform='rotate('+angle+'deg)'+(browserVflip&&vflipOn?' scaleY(-1)':'');\n"
+        "  stream.style.transform='matrix('+[view.a,view.b,view.c,view.d,0,0].join(',')+')';\n"
+        "  setActive(vflipBtn,vertical);setActive(hmirrorBtn,horizontal);\n"
+        "  hmirrorState.textContent=horizontal?'On':'Off';\n"
         "}\n"
-        "try{var savedAngle=localStorage.getItem('ghostcam.previewRotation');if(['0','90','180','270'].indexOf(savedAngle)>=0)rotation.value=savedAngle;}catch(e){}\n"
-        "rotation.addEventListener('change',function(){applyPreview();try{localStorage.setItem('ghostcam.previewRotation',rotation.value);}catch(e){}});\n"
+        "function toggleFlip(key){\n"
+        "  localFlip[key]=!flipEnabled(key);\n"
+        "  orientationChanged();\n"
+        "  try{localStorage.setItem('ghostcam.'+key,localFlip[key]?'1':'0');}catch(e){}\n"
+        "}\n"
+        "try{\n"
+        "  var savedAngle=localStorage.getItem('ghostcam.previewRotation');\n"
+        "  if(['0','90','180','270'].indexOf(savedAngle)>=0)rotation.value=savedAngle;\n"
+        "  ['hmirror','vflip'].forEach(function(key){\n"
+        "    var saved=localStorage.getItem('ghostcam.'+key);\n"
+        "    if(saved==='1'||saved==='0')localFlip[key]=saved==='1';\n"
+        "  });\n"
+        "}catch(e){}\n"
+        "rotation.addEventListener('change',function(){orientationChanged();try{localStorage.setItem('ghostcam.previewRotation',rotation.value);}catch(e){}});\n"
         "window.addEventListener('resize',applyPreview);applyPreview();\n"
-        "function drawCamera(ctx){var w=ctx.canvas.width,h=ctx.canvas.height;ctx.save();try{if(browserVflip&&vflipOn){ctx.translate(0,h);ctx.scale(1,-1);}ctx.drawImage(stream,0,0,w,h);}finally{ctx.restore();}}\n"
-        "function updateFlipButtons(){applyPreview();setActive(vflipBtn,vflipOn);setActive(hmirrorBtn,hmirrorOn);if(hmirrorState)hmirrorState.textContent=hmirrorOn?'On':'Off';}\n"
+        "function drawCamera(ctx){\n"
+        "  var w=ctx.canvas.width,h=ctx.canvas.height,sw=view.swap?h:w,sh=view.swap?w:h;\n"
+        "  ctx.save();\n"
+        "  try{\n"
+        "    ctx.setTransform(view.a,view.b,view.c,view.d,w/2,h/2);\n"
+        "    ctx.drawImage(stream,-sw/2,-sh/2,sw,sh);\n"
+        "  }finally{ctx.restore();}\n"
+        "}\n"
         "function updateLightButton(){if(lightBtn)setActive(lightBtn,lightOn);if(lightSetting)setActive(lightSetting,lightOn);if(lightState)lightState.textContent=lightOn?'On':'Off';}\n"
         "function setLightBusy(b){if(lightBtn)lightBtn.disabled=b;if(lightSetting)lightSetting.disabled=b;}\n"
         "function updateLightInfo(d){if(!lightInfo)return;if(!d||!d.supported){lightInfo.textContent='LED control is not available on this device.';return;}if(d.sd_active){lightInfo.textContent='SD is using GPIO7; the light will restore after SD access.';return;}lightInfo.textContent='Stays on until toggled; SD access briefly uses GPIO7.';}\n"
-        "function updateButtons(){var ready=streamReady();snapBtn.disabled=!ready;if(mode==='video'){shutterBtn.disabled=rec?false:(!ready||!REC_SUPPORTED);}else{shutterBtn.disabled=!ready;}cameraApp.classList.toggle('recording',!!rec);}\n"
+        "function updateButtons(){rotation.disabled=!!rec;var ready=streamReady();snapBtn.disabled=!ready;if(mode==='video'){shutterBtn.disabled=rec?false:(!ready||!REC_SUPPORTED);}else{shutterBtn.disabled=!ready;}cameraApp.classList.toggle('recording',!!rec);}\n"
         "function setMode(next){if(rec)return;mode=next;cameraApp.classList.toggle('mode-video',mode==='video');modePhotoBtn.classList.toggle('active',mode==='photo');modeVideoBtn.classList.toggle('active',mode==='video');modePhotoBtn.setAttribute('aria-selected',mode==='photo'?'true':'false');modeVideoBtn.setAttribute('aria-selected',mode==='video'?'true':'false');shutterBtn.title=mode==='video'?(rec?'Stop recording':'Start recording'):'Take photo and save to SD';shutterBtn.setAttribute('aria-label',shutterBtn.title);updateButtons();}\n"
         "function stamp(){var d=new Date(),p=function(n){return String(n).padStart(2,'0');};return d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds());}\n"
         "function downloadBlob(blob,name){var url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},10000);}\n"
-        "function makeCanvas(){var c=document.createElement('canvas');c.width=stream.naturalWidth||640;c.height=stream.naturalHeight||480;return c;}\n"
-        "function makeRecordingCanvas(){var sw=stream.naturalWidth||640,sh=stream.naturalHeight||480,scale=Math.min(1,640/sw,640/sh),c=document.createElement('canvas');c.width=Math.max(2,Math.round(sw*scale));c.height=Math.max(2,Math.round(sh*scale));return c;}\n"
+        "function makeCanvas(maxSide){\n"
+        "  var w=stream.naturalWidth||640,h=stream.naturalHeight||480;\n"
+        "  var scale=maxSide?Math.min(1,maxSide/w,maxSide/h):1,c=document.createElement('canvas');\n"
+        "  c.width=Math.max(2,Math.round((view.swap?h:w)*scale));\n"
+        "  c.height=Math.max(2,Math.round((view.swap?w:h)*scale));\n"
+        "  return c;\n"
+        "}\n"
         "function captureBlob(cb){if(!streamReady())return;var c=makeCanvas(),ctx=c.getContext('2d');drawCamera(ctx);var q=Math.min(1,Math.max(0.1,Number(quality.value)/100));c.toBlob(cb,'image/jpeg',q);}\n"
         "function capturePhoto(){captureBlob(function(blob){if(!blob){showNotice('Capture failed',false);return;}downloadBlob(blob,'ghostesp_'+stamp()+'.jpg');showNotice('Photo downloaded',true);});}\n"
         "function saveSnapshot(){if(!streamReady()||rec)return;shutterBtn.disabled=true;captureBlob(function(blob){if(!blob){shutterBtn.disabled=false;showNotice('Capture failed',false);return;}fetch('/camera/snapshot',{method:'POST',headers:{'Content-Type':'image/jpeg'},body:blob}).then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d};});}).then(function(res){if(!res.ok||!res.data||!res.data.saved)throw new Error((res.data&&res.data.error)||'SD save failed');showNotice('Saved to SD',true);updateButtons();}).catch(function(err){showNotice((err&&err.message)||'SD save failed',false);updateButtons();});});}\n"
@@ -1667,13 +1696,13 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "function maxFpsForResolution(name){return (name==='XGA'||name==='SXGA'||name==='UXGA')?15:30;}\n"
         "function rebuildFpsOptions(selected){var maxFps=maxFpsForResolution(resolution.value),allowed=FPS_VALUES.filter(function(v){return v<=maxFps;}),want=parseInt(selected,10);if(!want||want>maxFps)want=maxFps;if(FPS_VALUES.indexOf(want)<0)want=allowed[allowed.length-1];fps.innerHTML=allowed.map(function(v){return '<option value=\"'+v+'\"'+(v===want?' selected':'')+'>'+v+' fps</option>';}).join('');return want;}\n"
         "function applyMaxResolution(maxName){var maxIdx=RES_ORDER.indexOf(maxName);if(maxIdx<0)return;Array.prototype.slice.call(resolution.options).forEach(function(o){if(RES_ORDER.indexOf(o.value)>maxIdx)o.remove();});}\n"
-        "function loadHardwareState(){var seq=lightSeq;fetch('/api/led',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(seq!==lightSeq||(lightBtn&&lightBtn.disabled)||(lightSetting&&lightSetting.disabled))return;if(!d||!d.supported){if(lightBtn)lightBtn.hidden=true;if(lightSetting)lightSetting.hidden=true;return;}lightOn=!!d.enabled;if(lightBtn){lightBtn.hidden=false;lightBtn.disabled=false;}if(lightSetting){lightSetting.hidden=false;lightSetting.disabled=false;}updateLightButton();updateLightInfo(d);}).catch(function(){});fetch('/camera/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(!d)return;if(d.max_resolution)applyMaxResolution(d.max_resolution);if(d.resolution){var opt=Array.prototype.slice.call(resolution.options).find(function(o){return o.value===d.resolution;});if(opt)resolution.value=d.resolution;}var selectedFps=rebuildFpsOptions(d.fps);if(d.fps&&selectedFps!==d.fps){cmd('camerastream fps '+selectedFps).catch(function(){});}if(d.quality){var q=Math.min(100,Math.max(1,parseInt(d.quality,10)||80));quality.value=String(q);qualityValue.textContent=q+'%';}browserVflip=!!d.browser_vflip;vflipOn=!!d.vflip;hmirrorOn=!!d.hmirror;updateFlipButtons();}).catch(function(){});}\n"
+        "function loadHardwareState(){var seq=lightSeq;fetch('/api/led',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(seq!==lightSeq||(lightBtn&&lightBtn.disabled)||(lightSetting&&lightSetting.disabled))return;if(!d||!d.supported){if(lightBtn)lightBtn.hidden=true;if(lightSetting)lightSetting.hidden=true;return;}lightOn=!!d.enabled;if(lightBtn){lightBtn.hidden=false;lightBtn.disabled=false;}if(lightSetting){lightSetting.hidden=false;lightSetting.disabled=false;}updateLightButton();updateLightInfo(d);}).catch(function(){});fetch('/camera/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(!d)return;if(d.max_resolution)applyMaxResolution(d.max_resolution);if(d.resolution){var opt=Array.prototype.slice.call(resolution.options).find(function(o){return o.value===d.resolution;});if(opt)resolution.value=d.resolution;}var selectedFps=rebuildFpsOptions(d.fps);if(d.fps&&selectedFps!==d.fps){cmd('camerastream fps '+selectedFps).catch(function(){});}if(d.quality){var q=Math.min(100,Math.max(1,parseInt(d.quality,10)||80));quality.value=String(q);qualityValue.textContent=q+'%';}defaultFlip.vflip=!!d.vflip;defaultFlip.hmirror=!!d.hmirror;applyPreview();}).catch(function(){});}\n"
         "function pauseStreamForMotion(){if(rec)stopRecording();desired=false;reconfiguring=false;clearTimers();stream.hidden=true;stream.removeAttribute('src');showLoading(false);setToggle(false);updateButtons();}\n"
         "function setMotionInfo(text){if(motionInfo)motionInfo.textContent=text;}\n"
         "function updateMotionUI(m){if(!m)return;updateWebhook(!!m.webhook_enabled,m.webhook_busy,m.webhook_wait_seconds);var was=motionRunning;motionRunning=!!m.running;if(motionEnable)setActive(motionEnable,motionRunning);document.getElementById('motionSensitivity').textContent=!motionRunning?'Idle':!m.effective_threshold?'Measuring...':(m.low_light?'Night':'Day')+' / Threshold '+m.effective_threshold;if(motionState)motionState.textContent=motionRunning?('On  -  '+(m.events||0)+(m.events===1?' event':' events')):'Off';if(motionMode&&m.mode)motionMode.value=m.mode;if(motionFlash){if(m.flash)motionFlash.value=m.flash;if(motionFlashRow)motionFlashRow.hidden=!m.led_supported;}if(motionClip&&m.clip_seconds)motionClip.value=String(m.clip_seconds);if(motionClipRow)motionClipRow.hidden=(!motionMode||motionMode.value!=='video');if(motionRunning){var info='Monitoring  -  '+(m.last_capture_ok&&m.last_capture?('Saved '+String(m.last_capture).split('/').pop()):m.mode==='off'?'Alerts only':'No capture yet');if(m.flash==='auto'){info+='  -  '+(!m.time_valid?'waiting for WiFi time sync':(m.night?'night (flash on)':'day (flash off)'));}setMotionInfo(info);if(desired){pauseStreamForMotion();setStatus('Motion active','warn');}}else{setMotionInfo('Motion monitoring is off.');}if(was!==motionRunning){updateButtons();}}\n"
         "function loadMotionState(){return fetch('/camera/motion',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(d)updateMotionUI(d);return d;}).catch(function(){return null;});}\n"
-        "function saveMotion(patch){return fetch('/camera/motion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)}).then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d};});}).then(function(res){if(!res.ok)throw new Error((res.data&&res.data.error)||'Motion update failed');updateMotionUI(res.data);return res.data;});}\n"
-        "function updateWebhook(on,busy,wait){webhookState.textContent=!on?'Off':busy?'Sending...':wait>0?'Cooldown '+wait+'s':'Configured';webhookClear.hidden=!on;webhookSave.textContent=on?'Replace':'Save';webhookUrl.placeholder=on?'Paste replacement URL':'Paste Discord webhook URL';}\n"
+        "function saveMotion(patch){if(patch.enabled||patch.webhook_url)patch.webhook_orientation=view.exif;return fetch('/camera/motion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(patch)}).then(function(r){return r.json().then(function(d){return {ok:r.ok,data:d};});}).then(function(res){if(!res.ok)throw new Error((res.data&&res.data.error)||'Motion update failed');if(!patch.webhook_orientation||patch.enabled||patch.webhook_url)updateMotionUI(res.data);return res.data;});}\n"
+        "function updateWebhook(on,busy,wait){webhookEnabled=on;syncOrientation();webhookState.textContent=!on?'Off':busy?'Sending...':wait>0?'Cooldown '+wait+'s':'Configured';webhookClear.hidden=!on;webhookSave.textContent=on?'Replace':'Save';webhookUrl.placeholder=on?'Paste replacement URL':'Paste Discord webhook URL';}\n"
         "function webhookControls(){webhookSave.disabled=webhookBusy||!webhookUrl.value.trim();webhookClear.disabled=webhookBusy;webhookUrl.disabled=webhookBusy;}\n"
         "function submitWebhook(clear){\n"
         "  if(webhookBusy||(!clear&&!webhookUrl.value.trim()))return;\n"
@@ -1692,15 +1721,14 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "function scheduleWifiPoll(ms){stopWifiPoll();wifiTimer=setTimeout(function(){wifiTimer=null;refreshWifi(true);},ms||700);}\n"
         "function renderWifiStatus(d){if(!d)return;var wasConnecting=wifiConnecting,wasScanning=wifiScanning;wifiScanning=!!d.scanning;wifiConnecting=!!d.connecting;if(wifiScanBtn){wifiScanBtn.disabled=wifiScanning||wifiConnecting;wifiScanBtn.textContent=wifiScanning?'Scanning...':'Scan Networks';}if(wifiConnectBtn){wifiConnectBtn.disabled=wifiConnecting;wifiConnectBtn.textContent=wifiConnecting?'Connecting...':'Connect';}if(wifiStatus){var text='';if(wifiScanning){text='Scanning for networks...';}else if(wifiConnecting){text='Connecting to '+(d.connect_target||'network')+'...';}else if(d.connected){text='Connected to '+(d.ssid||d.saved_ssid||'WiFi')+(d.ip?'  -  '+d.ip:'');}else if(d.saved_ssid){text='Not connected  -  Saved: '+d.saved_ssid;}else{text='Not connected';}if(d.connect_error&&!wifiConnecting&&!d.connected&&d.connect_target){text+='  -  '+d.connect_error;}wifiStatus.textContent=text;}if(wifiError){if(d.scan_error&&!wifiScanning){wifiError.textContent='Scan: '+d.scan_error;wifiError.hidden=false;}else{wifiError.textContent='';wifiError.hidden=true;}}if(d.networks)renderWifiList(d.networks,wifiScanning);if(wasConnecting&&!wifiConnecting){if(d.connected){showNotice('Connected to '+(d.ssid||d.saved_ssid||'WiFi'),true);}else{showNotice(d.connect_error||'Connection failed',false);}}if(wasScanning&&!wifiScanning){if(d.scan_error){showNotice(d.scan_error,false);}else if(d.networks&&d.networks.length){showNotice('Found '+d.networks.length+' networks',true);}else{showNotice('No networks found',false);}}}\n"
         "function refreshWifi(poll){return fetch('/camera/wifi/status',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('status failed');return r.json();}).then(function(d){wifiPollFails=0;renderWifiStatus(d);if(d.scanning||d.connecting)scheduleWifiPoll(700);return d;}).catch(function(){if(poll){wifiPollFails++;if(wifiPollFails<=20){scheduleWifiPoll(900);}else{showNotice('WiFi status unavailable',false);if(wifiScanBtn){wifiScanBtn.disabled=false;wifiScanBtn.textContent='Scan Networks';}wifiScanning=false;wifiConnecting=false;}}return null;});}\n"
-        "function sendFlip(which,on){cmd('camerastream '+which+' '+(on?'on':'off')).then(function(){if(which==='vflip')vflipOn=on;else hmirrorOn=on;updateFlipButtons();},function(){showNotice('Camera setting failed',false);});}\n"
         "function pickMime(){if(!window.MediaRecorder)return '';var types=['video/mp4','video/webm;codecs=vp8','video/webm','video/webm;codecs=vp9'];for(var i=0;i<types.length;i++){if(MediaRecorder.isTypeSupported(types[i]))return types[i];}return '';}\n"
         "function clearRecTimers(){if(recRaf){cancelAnimationFrame(recRaf);recRaf=null;}if(recTimer){clearInterval(recTimer);recTimer=null;}}\n"
         "function stopRecording(){if(!rec)return;clearRecTimers();var active=rec;rec=null;cameraApp.classList.remove('recording');try{if(active.state!=='inactive')active.stop();}catch(e){}updateButtons();}\n"
-        "function startRecording(){if(!REC_SUPPORTED||!streamReady()||rec)return;recCanvas=makeRecordingCanvas();recCtx=recCanvas.getContext('2d');drawCamera(recCtx);var targetFps=Math.min(15,Math.max(5,Number(fps.value)||15));recInterval=1000/targetFps;recLastDraw=0;try{recStream=recCanvas.captureStream(targetFps);}catch(e){recCanvas=null;recCtx=null;return;}recChunks=[];var mime=pickMime(),actualMime=mime||'video/webm';try{rec=new MediaRecorder(recStream,mime?{mimeType:mime}:undefined);actualMime=rec.mimeType||actualMime;}catch(e){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;recCanvas=null;recCtx=null;return;}rec.ondataavailable=function(e){if(e.data&&e.data.size)recChunks.push(e.data);};rec.onerror=function(){showNotice('Recording failed',false);};rec.onstop=function(){clearRecTimers();if(recStream){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;}var blob=new Blob(recChunks,{type:actualMime});var ext=actualMime.indexOf('mp4')>=0?'mp4':'webm';recChunks=[];rec=null;cameraApp.classList.remove('recording');recCanvas=null;recCtx=null;if(blob.size>0){var fname='ghostesp_'+stamp()+'.'+ext;showNotice('Saving video...',true);setTimeout(function(){try{downloadBlob(blob,fname);}catch(_e){showNotice('Video download failed',false);}},120);}else{showNotice('Recording empty',false);}if(desired)setStatus('Streaming','good');updateButtons();};try{rec.start();}catch(e){rec=null;if(recStream){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;}recCanvas=null;recCtx=null;updateButtons();return;}recStart=Date.now();cameraApp.classList.add('recording');setStatus('REC 00:00','bad');updateButtons();function draw(ts){if(!rec)return;if(!ts||ts-recLastDraw>=recInterval-1){if(!stream.hidden&&stream.naturalWidth>0){try{drawCamera(recCtx);}catch(_e){}}recLastDraw=ts||Date.now();}recRaf=requestAnimationFrame(draw);}recRaf=requestAnimationFrame(draw);recTimer=setInterval(function(){if(!rec)return;var s=Math.floor((Date.now()-recStart)/1000),mm=String(Math.floor(s/60)).padStart(2,'0'),ss=String(s%60).padStart(2,'0');setStatus('REC '+mm+':'+ss,'bad');},250);}\n"
+        "function startRecording(){if(!REC_SUPPORTED||!streamReady()||rec)return;recCanvas=makeCanvas(640);recCtx=recCanvas.getContext('2d');drawCamera(recCtx);var targetFps=Math.min(15,Math.max(5,Number(fps.value)||15));recInterval=1000/targetFps;recLastDraw=0;try{recStream=recCanvas.captureStream(targetFps);}catch(e){recCanvas=null;recCtx=null;return;}recChunks=[];var mime=pickMime(),actualMime=mime||'video/webm';try{rec=new MediaRecorder(recStream,mime?{mimeType:mime}:undefined);actualMime=rec.mimeType||actualMime;}catch(e){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;recCanvas=null;recCtx=null;return;}rec.ondataavailable=function(e){if(e.data&&e.data.size)recChunks.push(e.data);};rec.onerror=function(){showNotice('Recording failed',false);};rec.onstop=function(){clearRecTimers();if(recStream){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;}var blob=new Blob(recChunks,{type:actualMime});var ext=actualMime.indexOf('mp4')>=0?'mp4':'webm';recChunks=[];rec=null;cameraApp.classList.remove('recording');recCanvas=null;recCtx=null;if(blob.size>0){var fname='ghostesp_'+stamp()+'.'+ext;showNotice('Saving video...',true);setTimeout(function(){try{downloadBlob(blob,fname);}catch(_e){showNotice('Video download failed',false);}},120);}else{showNotice('Recording empty',false);}if(desired)setStatus('Streaming','good');updateButtons();};try{rec.start();}catch(e){rec=null;if(recStream){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;}recCanvas=null;recCtx=null;updateButtons();return;}recStart=Date.now();cameraApp.classList.add('recording');setStatus('REC 00:00','bad');updateButtons();function draw(ts){if(!rec)return;if(!ts||ts-recLastDraw>=recInterval-1){if(!stream.hidden&&stream.naturalWidth>0){try{drawCamera(recCtx);}catch(_e){}}recLastDraw=ts||Date.now();}recRaf=requestAnimationFrame(draw);}recRaf=requestAnimationFrame(draw);recTimer=setInterval(function(){if(!rec)return;var s=Math.floor((Date.now()-recStart)/1000),mm=String(Math.floor(s/60)).padStart(2,'0'),ss=String(s%60).padStart(2,'0');setStatus('REC '+mm+':'+ss,'bad');},250);}\n"
         "function setToggle(running){toggle.textContent=running?'Stop Stream':'Start Stream';toggle.className=running?'pill-btn danger':'pill-btn primary';toggle.setAttribute('aria-label',running?'Stop stream':'Start stream');}\n"
         "function loadStream(){if(!desired||(document.hidden&&!rec))return;if(retryTimer){clearTimeout(retryTimer);retryTimer=null;}if(reloadTimer){clearTimeout(reloadTimer);reloadTimer=null;}stream.hidden=true;updateButtons();showLoading(true);stream.src='/camera/stream?t='+Date.now();}\n"
         "function reloadStreamSoon(delay){if(!desired)return;if(reloadTimer){clearTimeout(reloadTimer);reloadTimer=null;}setStatus('Applying','warn');showLoading(true);stream.hidden=true;updateButtons();reloadTimer=setTimeout(function(){reloadTimer=null;if(desired)loadStream();},delay);}\n"
-        "function waitResolutionApplied(name,tries){if(!desired||(document.hidden&&!rec)){reconfiguring=false;return;}fetch('/camera/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(!desired||(document.hidden&&!rec)){reconfiguring=false;return;}if(d&&d.applied_resolution===name){browserVflip=!!d.browser_vflip;applyPreview();reconfiguring=false;reloadStreamSoon(80);return;}if(d&&d.running&&!d.client&&d.resolution===name){reconfiguring=false;loadStream();return;}if(tries>0){setTimeout(function(){waitResolutionApplied(name,tries-1);},150);}else{reconfiguring=false;showNotice('Resolution failed',false);loadHardwareState();reloadStreamSoon(200);}}).catch(function(){if(tries>0){setTimeout(function(){waitResolutionApplied(name,tries-1);},150);}else{reconfiguring=false;showNotice('Resolution failed',false);reloadStreamSoon(300);}});}\n"
+        "function waitResolutionApplied(name,tries){if(!desired||(document.hidden&&!rec)){reconfiguring=false;return;}fetch('/camera/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(!desired||(document.hidden&&!rec)){reconfiguring=false;return;}if(d&&d.applied_resolution===name){reconfiguring=false;reloadStreamSoon(80);return;}if(d&&d.running&&!d.client&&d.resolution===name){reconfiguring=false;loadStream();return;}if(tries>0){setTimeout(function(){waitResolutionApplied(name,tries-1);},150);}else{reconfiguring=false;showNotice('Resolution failed',false);loadHardwareState();reloadStreamSoon(200);}}).catch(function(){if(tries>0){setTimeout(function(){waitResolutionApplied(name,tries-1);},150);}else{reconfiguring=false;showNotice('Resolution failed',false);reloadStreamSoon(300);}});}\n"
         "function scheduleStart(){if(!desired)return;if(startTimer)clearTimeout(startTimer);startTimer=setTimeout(function(){startTimer=null;if(desired)loadStream();},START_DELAY);}\n"
         "function start(){if(desired)return;if(motionRunning){motionRunning=false;if(motionEnable)setActive(motionEnable,false);if(motionState)motionState.textContent='Off';setMotionInfo('Motion monitoring is off.');}desired=true;clearTimers();setToggle(true);setStatus('Starting','warn');showLoading(true);stream.hidden=true;updateButtons();cmd('camerastream start').then(scheduleStart,function(){if(desired)setStatus('Unavailable','bad');scheduleStart();});}\n"
         "function stop(){if(!desired)return;if(rec)stopRecording();desired=false;reconfiguring=false;clearTimers();stream.hidden=true;stream.removeAttribute('src');showLoading(false);setStatus('Stopped','');setToggle(false);updateButtons();cmd('camerastream stop').catch(function(){});}\n"
@@ -1710,8 +1738,8 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "toggle.addEventListener('click',function(){if(desired)stop();else start();});\n"
         "snapBtn.addEventListener('click',capturePhoto);\n"
         "shutterBtn.addEventListener('click',function(){if(rec){stopRecording();return;}if(mode==='video'){startRecording();}else{saveSnapshot();}});\n"
-        "vflipBtn.addEventListener('click',function(){sendFlip('vflip',!vflipOn);});\n"
-        "hmirrorBtn.addEventListener('click',function(){sendFlip('hmirror',!hmirrorOn);});\n"
+        "vflipBtn.addEventListener('click',function(){toggleFlip('vflip');});\n"
+        "hmirrorBtn.addEventListener('click',function(){toggleFlip('hmirror');});\n"
         "modePhotoBtn.addEventListener('click',function(){setMode('photo');});\n"
         "modeVideoBtn.addEventListener('click',function(){setMode('video');});\n"
         "function toggleLight(){if((lightBtn&&lightBtn.disabled)||(lightSetting&&lightSetting.disabled))return;var target=!lightOn;lightSeq++;setLightBusy(true);fetch('/api/led',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:target})}).then(function(r){if(!r.ok)throw new Error('LED update failed');return r.json();}).then(function(d){lightSeq++;lightOn=!!d.enabled;updateLightButton();updateLightInfo(d);setLightBusy(false);}).catch(function(){lightSeq++;setLightBusy(false);showNotice('Light unavailable',false);});}\n"
