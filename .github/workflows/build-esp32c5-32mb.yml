@@ -34,6 +34,7 @@ jobs:
           target: esp32c5
           command: |
             set -euo pipefail
+            sed -i -E "s/#if[[:space:]]*\(?[[:space:]]*CONFIG_ESP_SYSTEM_GDBSTUB_RUNTIME[[:space:]]*\|\|[[:space:]]*CONFIG_ESP_GDBSTUB_SUPPORT_TASKS[[:space:]]*\)?/#if 1/" "$IDF_PATH/components/esp_gdbstub/src/gdbstub.c"
             idf.py build
 
             grep -q "^CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y$" sdkconfig
