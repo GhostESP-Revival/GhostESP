@@ -50,6 +50,7 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 
 ### Fixed
 
+- Fixed the WebUI log staying empty on boards without a screen - @chinderdelis
 - Fixed switching back to `LONG_FAST` in the Meshtastic app after Mesh Discovery
 - Fixed Environmental Sweep crashing during the 802.15.4 phase when no PCAP capture was open
 - Fixed BLE scans failing to start after a cancelled or restarted scan; the scanner now retries and reports the NimBLE error code

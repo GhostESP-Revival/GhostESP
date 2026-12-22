@@ -472,7 +472,9 @@ static void terminal_push_incoming(const char *data, size_t len) {
         ensure_text_space(1);
         term_text_arena[term_text_used++] = '\0';
       }
-      if (term_lines) {
+      // Allocate here too: screenless boards never create the terminal view,
+      // and the WebUI log is read line by line.
+      if (ensure_terminal_lines()) {
         append_line(term_text_used - term_partial_start - 1);
       }
       term_partial_start = term_text_used;
