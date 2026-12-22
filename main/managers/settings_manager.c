@@ -120,6 +120,12 @@ static const char *NVS_OTA_UPDATE_AVAIL_KEY = "ota_avail";
 static const char *NVS_OTA_LAST_CHECK_KEY = "ota_last_chk";
 #ifdef CONFIG_WITH_STATUS_DISPLAY
 static const char *NVS_STATUS_IDLE_ANIM_KEY = "idle_anim"; // nvs keys must be <=15 chars
+/* Small panels default to the ghost: Game of Life reads as noise on them. */
+#if CONFIG_STATUS_DISPLAY_WIDTH < 128
+#define DEFAULT_IDLE_ANIM IDLE_ANIM_GHOST
+#else
+#define DEFAULT_IDLE_ANIM IDLE_ANIM_GAME_OF_LIFE
+#endif
 static const char *NVS_STATUS_IDLE_TIMEOUT_KEY = "idle_to_ms";
 #endif
 #if defined(CONFIG_HAS_BADUSB) || defined(CONFIG_HAS_BADUSB_REMOTE)
@@ -353,7 +359,7 @@ void settings_set_defaults(FSettings *settings) {
   settings->lockscreen_slide_unlock = true; // Touch boards: slide-to-unlock on by default (opt-out)
 
 #ifdef CONFIG_WITH_STATUS_DISPLAY
-  settings->status_idle_animation = IDLE_ANIM_GAME_OF_LIFE;
+  settings->status_idle_animation = DEFAULT_IDLE_ANIM;
   settings->status_idle_timeout_ms = 5000; // default 5s
 #endif
 #if defined(CONFIG_HAS_BADUSB) || defined(CONFIG_HAS_BADUSB_REMOTE)
@@ -893,7 +899,7 @@ void settings_load(FSettings *settings) {
       // re-save under the new shorter key
       nvs_set_u8(nvsHandle, NVS_STATUS_IDLE_ANIM_KEY, value_u8);
     } else {
-      settings->status_idle_animation = IDLE_ANIM_GAME_OF_LIFE;
+      settings->status_idle_animation = DEFAULT_IDLE_ANIM;
     }
   }
   // load idle timeout

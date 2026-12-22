@@ -8,9 +8,10 @@
 #include <stdint.h>
 #include <string.h>
 
-#define LIFE_COLS 32
-#define LIFE_ROWS 16
 #define LIFE_CELL_SIZE 4
+/* The grid covers the panel: 32x16 cells on 128x64. */
+#define LIFE_COLS (CONFIG_STATUS_DISPLAY_WIDTH / LIFE_CELL_SIZE)
+#define LIFE_ROWS (CONFIG_STATUS_DISPLAY_HEIGHT / LIFE_CELL_SIZE)
 
 #define LIFE_HISTORY 16
 

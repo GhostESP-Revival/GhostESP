@@ -411,6 +411,29 @@ menu "Ghost ESP Options"
             GPIO pin for display reset. Set to -1 to disable.
             For Heltec V3, this should be GPIO21.
 
+    config STATUS_DISPLAY_WIDTH
+        int "Status display width in pixels"
+        range 64 128
+        default 128
+        depends on WITH_STATUS_DISPLAY
+
+    config STATUS_DISPLAY_HEIGHT
+        int "Status display height in pixels"
+        range 32 64
+        default 64
+        depends on WITH_STATUS_DISPLAY
+        help
+            Must be a multiple of 8.
+
+    config STATUS_DISPLAY_COL_OFFSET
+        int "Status display first column"
+        range 0 64
+        default 0
+        depends on WITH_STATUS_DISPLAY
+        help
+            First controller column wired to the glass. 0 for 128x64 panels,
+            28 for the 0.42" 72x40 panel of the ESP32-C3 Super Mini OLED.
+
     config STATUS_DISPLAY_SCALE_Y
         int "Status display vertical scale"
         range 1 2
