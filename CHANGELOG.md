@@ -90,7 +90,7 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 - Fixed beacon spam trying to reconnect to the saved WiFi network while the attack was running
 - Fixed beacon spam beacons being discarded by Wi-Fi 6 clients; fake SSIDs now use valid WPA2 frames with a proper RSN IE and no malformed HE element - @14790897
 - Fixed the Phantom's touchscreen not responding by correcting the XPT2046 MISO/MOSI pins on the CYD2USB2.4Inch build - @Torch4084 (#123)
-- Fixed ESP32-C3 GhostNet AP rejecting the correct password, caused by low free heap, by reducing the static Wi-Fi TX buffers from 16 to 6 (tested on ESP32-C3 Super Mini) - @chinderdelis
+- Fixed ESP32-C3 GhostNet AP rejecting the correct password and returning no data, caused by low free heap, by reducing the static Wi-Fi TX buffers from 16 to 6 and disabling the Wi-Fi IRAM optimizations (tested on ESP32-C3 Super Mini) - @chinderdelis
 
 ## v2.2.2
 
