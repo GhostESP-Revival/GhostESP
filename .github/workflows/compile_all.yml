@@ -77,6 +77,7 @@ jobs:
           - { name: "TEmbedC1101",             idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.TEmbedC1101",                     zip_name: "LilyGo-TEmbedC1101.zip", ota: true, board_key: "LilyGo TEmbedC1101" }
           - { name: "Elecrow CrowPanel 1.28-inch Rotary", idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.crowpanel_1p28_rotary", zip_name: "CrowPanel_1.28inch_Rotary.zip" }
           - { name: "GhostLink P1 Core",     idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.ghostlink_p1_core",           zip_name: "GhostLink_P1_Core.zip" }
+          - { name: "ESP32-C3 SuperMini OLED", idf_target: "esp32c3", sdkconfig_file: "configs/sdkconfig.esp32c3_supermini_oled",       zip_name: "ESP32C3_SuperMini_OLED.zip" }
           - { name: "GhostLink P1 Peer",     idf_target: "esp32c3", sdkconfig_file: "configs/sdkconfig.ghostlink_p1_peer",           zip_name: "GhostLink_P1_Peer.zip" }
           - { name: "TDongleS3",               idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.TDongleS3",                       zip_name: "LilyGo-TDongleS3.zip", ota: true, board_key: "LilyGo T-Dongle-S3" }
           - { name: "TDongleC5",               idf_target: "esp32c5", sdkconfig_file: "configs/sdkconfig.TDongleC5",                       zip_name: "LilyGo-TDongleC5.zip", ota: true, board_key: "LilyGo T-Dongle-C5" }
