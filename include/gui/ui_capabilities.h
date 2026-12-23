@@ -15,11 +15,25 @@
 
 /* System edge gestures: the bottom home indicator, swipe-up Home,
  * left-edge swipe Back, and top-edge pull Control Center. These started on
- * the CrowPanel P4 and are also enabled on the Banshee Lite C5 touch panel. */
-#if GUI_LARGE_TOUCH_UI || defined(CONFIG_BANSHEE_LITE_C5)
+ * the CrowPanel P4 and are also enabled on the Banshee Lite C5 touch panel.
+ * Sputnik_SCR opts into the compact gesture navigation (home/back indicator)
+ * without the large-panel Control Center overlay. */
+#if defined(CONFIG_BANSHEE_LITE_C5) || defined(CONFIG_SPUTNIK_SCR_GESTURE_UI)
+#define GUI_COMPACT_TOUCH_GESTURE_UI 1
+#else
+#define GUI_COMPACT_TOUCH_GESTURE_UI 0
+#endif
+
+#if GUI_LARGE_TOUCH_UI || GUI_COMPACT_TOUCH_GESTURE_UI
 #define GUI_TOUCH_GESTURE_UI 1
 #else
 #define GUI_TOUCH_GESTURE_UI 0
+#endif
+
+#if GUI_LARGE_TOUCH_UI || defined(CONFIG_BANSHEE_LITE_C5)
+#define GUI_CONTROL_CENTER_GESTURE_UI 1
+#else
+#define GUI_CONTROL_CENTER_GESTURE_UI 0
 #endif
 
 #if defined(CONFIG_CROWPANEL_EPAPER_42)

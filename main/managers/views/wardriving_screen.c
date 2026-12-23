@@ -117,7 +117,9 @@ static int64_t wardriving_view_ready_us = 0;
 static bool should_force_gps_deinit_on_exit(void) {
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
     return (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0 ||
-            strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething2") == 0);
+            strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething2") == 0 ||
+            strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR") == 0 ||
+            strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR_Peer") == 0);
 #else
     return false;
 #endif
@@ -125,7 +127,8 @@ static bool should_force_gps_deinit_on_exit(void) {
 
 static bool should_prefer_peer_only_in_view(void) {
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
-    return strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0;
+    return strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0 ||
+           strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR") == 0;
 #else
     return false;
 #endif
