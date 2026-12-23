@@ -7745,10 +7745,10 @@ void handle_hardware_button_press_options(InputEvent *event) {
                 ESP_LOGI(TAG, "System back swipe pressed, going back");
                 back_event_cb(NULL);
 #else
-#if defined(CONFIG_BANSHEE_LITE_C5)
+#if GUI_COMPACT_TOUCH_GESTURE_UI
                 if (event->is_touch_move) {
-                    /* Synthesized C5 left-edge back gesture, not the
-                     * physical joystick-left value decrement. */
+                    /* Synthesized compact gesture back, not the physical
+                     * joystick-left value decrement. */
                     ESP_LOGI(TAG, "System back swipe pressed, going back");
                     back_event_cb(NULL);
                     return;
@@ -14016,7 +14016,7 @@ static void start_track_overlay(track_source_t src, const char *status_title,
     }
 
 #ifdef CONFIG_USE_TOUCHSCREEN
-#if defined(CONFIG_BANSHEE_LITE_C5)
+#if GUI_COMPACT_TOUCH_GESTURE_UI
     rssi_meter_set_bottom_reserved(track_meter, gui_bottom_nav_height());
 #else
     if (touch_bar && lv_obj_is_valid(touch_bar)) {

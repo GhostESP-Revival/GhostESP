@@ -288,7 +288,8 @@ void handle_startwd(int argc, char **argv) {
 
         bool prefer_peer_only = false;
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
-        prefer_peer_only = (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0) &&
+        prefer_peer_only = (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0 ||
+                            strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR") == 0) &&
                            !esp_comm_manager_is_remote_command() &&
                            esp_comm_manager_is_connected();
 #endif
@@ -395,7 +396,8 @@ void handle_dualwd(int argc, char **argv) {
 
     bool use_peer_gps = false;
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
-    use_peer_gps = strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0 &&
+    use_peer_gps = (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0 ||
+                    strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR") == 0) &&
                    !esp_comm_manager_is_remote_command() &&
                    esp_comm_manager_is_connected();
 #endif

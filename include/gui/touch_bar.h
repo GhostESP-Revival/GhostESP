@@ -47,11 +47,12 @@ static inline bool gui_touch_bar_should_show(void) {
     return gui_touch_bar_height() > 0;
 }
 
-/* Bottom navigation inset a view should leave clear. On Banshee Lite C5 the
- * legacy touch bar is replaced by the gesture home indicator, so reserve
- * GUI_HOME_SAFE_H instead. Every other target keeps gui_touch_bar_height(). */
+/* Bottom navigation inset a view should leave clear. On compact gesture-UI
+ * builds the legacy touch bar is replaced by the gesture home indicator, so
+ * reserve GUI_HOME_SAFE_H instead. Every other target keeps
+ * gui_touch_bar_height(). */
 static inline int gui_bottom_nav_height(void) {
-#if defined(CONFIG_BANSHEE_LITE_C5)
+#if GUI_COMPACT_TOUCH_GESTURE_UI
     return GUI_HOME_SAFE_H;
 #else
     return gui_touch_bar_height();

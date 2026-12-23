@@ -667,7 +667,9 @@ static bool gps_manager_get_wd_lite(gps_wd_lite_t *out, bool *using_peer) {
 static bool gps_should_preserve_dualcomm(void) {
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
     if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0 ||
-        strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething2") == 0) {
+        strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething2") == 0 ||
+        strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR") == 0 ||
+        strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR_Peer") == 0) {
         return true;
     }
 #endif
@@ -676,7 +678,9 @@ static bool gps_should_preserve_dualcomm(void) {
 
 static bool gps_should_use_software_rx(void) {
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
-    if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0) {
+    if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0 ||
+        strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR") == 0 ||
+        strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR_Peer") == 0) {
         return true;
     }
 #endif
@@ -862,6 +866,10 @@ void gps_manager_init(GPSManager *manager) {
                    comm_tx == 17 && comm_rx == 16) {
             comm_tx = 9;
             comm_rx = 10;
+        } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR_Peer") == 0 &&
+                   comm_tx == 6 && comm_rx == 7) {
+            comm_tx = 2;
+            comm_rx = 3;
         }
 #endif
 #if (defined(CONFIG_BANSHEE_LITE_C5) || defined(CONFIG_BANSHEE_LITE_S3)) && \
