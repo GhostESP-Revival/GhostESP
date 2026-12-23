@@ -2190,7 +2190,7 @@ CONFIG_BLUE_RGB_PIN=-1
 #
 # SPI and MMC Configuration
 #
-CONFIG_USING_SPI=y
+# CONFIG_USING_SPI is not set
 # CONFIG_USING_MMC is not set
 # CONFIG_USING_MMC_1_BIT is not set
 # end of SPI and MMC Configuration

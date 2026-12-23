@@ -130,7 +130,7 @@ GhostESP runs on a variety of ESP32 boards with varying feature support. This co
 - **USB keyboard host mode** (`usbkbd`) is **ESP32-S3 only**.
 - **Local BadUSB** (`CONFIG_HAS_BADUSB`) is built for Cardputer, Cardputer ADV, CrowPanel 1.28″ Rotary, T-Dongle-S3, TEmbed C1101, and Banshee S3. **VSENSE host detection** is **Banshee S3 only**; Banshee C5 is a remote-HID build without local BadUSB.
 - **Chameleon NFC** (`CONFIG_NFC_CHAMELEON`) is on by default for builds with BLE unless a profile explicitly disables it.
-- **Arduino Nesso N1** has a 240×135 ST7789 display with FT6336 touch, no SD card slot, and SX1262 LoRa with EU868 as the default region.
+- **Arduino Nesso N1** has a 240×135 ST7789 display with FT6336 touch, no SD card slot, and SX1262 LoRa; set the region before first use.
 
 ## Camera Support
 
