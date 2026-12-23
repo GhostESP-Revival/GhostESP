@@ -314,6 +314,12 @@ static void handle_hardware_input_music_callback(InputEvent *event) {
         return_to_apps();
         return;
     }
+#ifdef CONFIG_M5STACK_STICKS3
+    if (event->type == INPUT_TYPE_EXIT_BUTTON) {
+        return_to_apps();
+        return;
+    }
+#endif
     if (event->type == INPUT_TYPE_JOYSTICK && event->data.joystick_index == 0) {
         return_to_apps();
         return;

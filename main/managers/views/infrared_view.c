@@ -2242,6 +2242,8 @@ void infrared_view_input_cb(InputEvent *event) {
                 ir_select_item(selected_ir_index - 1);
             }
         }
+#endif
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_M5STACK_STICKS3)
     } else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
         ESP_LOGI(TAG, "Exit button pressed, returning to previous IR level");
         back_event_cb(NULL);

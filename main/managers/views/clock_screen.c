@@ -658,7 +658,7 @@ static void clock_event_handler(InputEvent *event) {
         } else {
             display_manager_go_back();
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
     } else if (event->type == INPUT_TYPE_ENCODER) {
         if (event->data.encoder.button) {
             display_manager_go_back(); // push exits
