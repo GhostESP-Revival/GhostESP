@@ -2518,10 +2518,14 @@ ESP_LOGI(TAG, "T-Deck trackball ISRs registered");
        RGB565 usage is 2 * 240 * 10 * 2 = 9,600 bytes. */
     buf1_pixels = (size_t)width * 10;
     buf2_pixels = (size_t)width * 10;
-  } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0) {
+  } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething") == 0 ||
+             strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR") == 0 ||
+             strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR_Peer") == 0) {
 #ifdef CONFIG_USE_C5_PARLIO_DISPLAY
     buf2_pixels = (size_t)width * 8;
 #else
+    /* Double-buffer 5-line strips so LVGL can render the next strip while the
+     * previous one is being DMA-flushed over SPI. */
     buf2_pixels = (size_t)width * 5;
 #endif
   }
@@ -3476,6 +3480,10 @@ static void dm_p4_control_center_open_cb(void *arg) {
 }
 
 static bool dm_p4_control_center_handle_input(const InputEvent *event) {
+#if !GUI_CONTROL_CENTER_GESTURE_UI
+    (void)event;
+    return false;
+#else
     if (!event || event->type != INPUT_TYPE_TOUCH) return false;
     if (s_p4_control_center_active) {
         if (s_p4_control_center_closing) return true;
@@ -3547,6 +3555,7 @@ static bool dm_p4_control_center_handle_input(const InputEvent *event) {
         return true;
     }
     return false;
+#endif
 }
 
 #if defined(CONFIG_CROWPANEL_ADVANCED_P4)
@@ -4822,6 +4831,15 @@ static void encoder_poll_task(void *pvParameters)
 }
 #endif
 
+#if GUI_COMPACT_TOUCH_GESTURE_UI
+/* The compact 170 px-high panels cannot spare a 48 px bottom band for the
+ * Home gesture without it swallowing list rows and scroll gestures. Keep the
+ * gesture zone to the home-indicator strip instead. */
+#define DM_HOME_GESTURE_EDGE_PX 24
+#else
+#define DM_HOME_GESTURE_EDGE_PX 48
+#endif
+
 void hardware_input_task(void *pvParameters) {
 #ifdef CONFIG_USE_C5_PARLIO_DISPLAY
   const TickType_t tick_interval = pdMS_TO_TICKS(5);
@@ -5813,7 +5831,8 @@ void hardware_input_task(void *pvParameters) {
       last_touch_y = touch_data.point.y;
 #if GUI_TOUCH_GESTURE_UI
       system_edge_touch = touch_data.point.x <= 48 ||
-                          touch_data.point.y >= (LV_VER_RES - 48);
+                          touch_data.point.y >= (LV_VER_RES - DM_HOME_GESTURE_EDGE_PX);
+#if GUI_CONTROL_CENTER_GESTURE_UI
       /* Large touch panels use the manual touch queue rather than a registered
        * LVGL indev. Claim top-edge pulls here, before per-view move filtering
        * can discard the trajectory. */
@@ -5827,6 +5846,7 @@ void hardware_input_task(void *pvParameters) {
         ESP_LOGD(TAG, "Control Center raw gesture start: x=%d y=%d",
                  (int)touch_data.point.x, (int)touch_data.point.y);
       }
+#endif
 #endif
 #ifdef CONFIG_IS_S3TWATCH
       if (was_woken_by_interrupt) {
@@ -6007,7 +6027,7 @@ static bool dm_update_manual_touch_pressed_state(InputEvent *ev) {
     if (ev->data.touch_data.state == LV_INDEV_STATE_PRESSED) {
 #if GUI_TOUCH_GESTURE_UI
         s_p4_home_start = ev->data.touch_data.point;
-        s_p4_home_gesture = s_p4_home_start.y >= (LV_VER_RES - 48);
+        s_p4_home_gesture = s_p4_home_start.y >= (LV_VER_RES - DM_HOME_GESTURE_EDGE_PX);
         s_p4_back_start = ev->data.touch_data.point;
         /* A generous but still edge-bound activation strip makes the gesture
          * discoverable on a large panel while avoiding ordinary content taps. */

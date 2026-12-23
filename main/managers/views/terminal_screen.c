@@ -1195,13 +1195,38 @@ void terminal_view_clear_history(void) {
   }
 }
 
+// The line index only exists while the terminal view is open. Without it, read
+// the NUL-separated lines retained in the text arena. Call with the store locked.
+// Returns the number of complete lines, and the start of line `index` if found.
+static size_t scan_retained_lines(size_t index, const char **line) {
+  size_t count = 0;
+  size_t start = 0;
+  for (size_t pos = 0; pos < term_text_used; pos++) {
+    if (term_text_arena[pos] != '\0') continue;
+    if (line && count == index) *line = term_text_arena + start;
+    count++;
+    start = pos + 1;
+  }
+  return count;
+}
+
 size_t terminal_view_log_count(void) {
-  return term_line_count;
+  if (!terminal_store_lock()) return 0;
+  size_t count = term_lines ? term_line_count : scan_retained_lines(0, NULL);
+  terminal_store_unlock();
+  return count;
 }
 
 bool terminal_view_log_get(size_t index, char *out, size_t out_len) {
   if (!out || out_len == 0 || !terminal_store_lock()) return false;
-  if (!term_lines || !term_text_arena || index >= term_line_count) {
+  if (!term_lines) {
+    const char *retained = NULL;
+    scan_retained_lines(index, &retained);
+    if (retained) snprintf(out, out_len, "%s", retained);
+    terminal_store_unlock();
+    return retained != NULL;
+  }
+  if (!term_text_arena || index >= term_line_count) {
     terminal_store_unlock();
     return false;
   }

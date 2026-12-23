@@ -1075,7 +1075,8 @@ static void peer_gps_stream_task(void *arg) {
         xSemaphoreGive(peer_gps_stream_mutex);
         if (esp_comm_manager_is_connected()) {
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
-            if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething2") == 0 &&
+            if ((strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "somethingsomething2") == 0 ||
+                 strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR_Peer") == 0) &&
                 !g_gpsManager.isinitilized) {
                 int64_t now_ms = esp_timer_get_time() / 1000;
                 if ((now_ms - last_init_try_ms) >= PEER_GPS_INIT_RETRY_MS) {

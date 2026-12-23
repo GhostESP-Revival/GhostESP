@@ -154,6 +154,14 @@ menu "Ghost ESP Options"
         help
             Enable touchscreen input.
 
+    config SPUTNIK_SCR_GESTURE_UI
+        bool "Use compact gesture navigation on Sputnik_SCR"
+        default n
+        help
+            Replace the legacy bottom Up/Back/Down touch bar with the
+            iOS-style home indicator, swipe-up Home, and left-edge Back
+            gestures on the Sputnik_SCR screen.
+
     config GHOSTESP_P4_PPA_RENDER
         bool "Use ESP32-P4 PPA for LVGL rendering"
         depends on IDF_TARGET_ESP32P4 && WITH_SCREEN

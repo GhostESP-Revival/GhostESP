@@ -1279,8 +1279,18 @@ void app_main(void) {
     if (!sd_boot_attempted) {
         // 8K: sd_card_init's SDMMC/SPI locals + coredump autosave + asset pack
         // load are all sequential in this task; 6K overflowed on Cardputer ADV.
-        BaseType_t sd_task_rc = xTaskCreate(deferred_sd_init_task, "SD Init", 8192, NULL,
-                                            tskIDLE_PRIORITY + 1, NULL);
+#if CONFIG_SPIRAM_ALLOW_STACK_EXTERNAL_MEMORY && defined(CONFIG_BUILD_CONFIG_TEMPLATE)
+        bool use_psram_sd_stack = strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR") == 0 ||
+                                  strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR_Peer") == 0;
+#else
+        bool use_psram_sd_stack = false;
+#endif
+        BaseType_t sd_task_rc = use_psram_sd_stack
+            ? xTaskCreateWithCaps(deferred_sd_init_task, "SD Init", 8192, NULL,
+                                  tskIDLE_PRIORITY + 1, NULL,
+                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+            : xTaskCreate(deferred_sd_init_task, "SD Init", 8192, NULL,
+                          tskIDLE_PRIORITY + 1, NULL);
         if (sd_task_rc != pdPASS) {
             ESP_LOGE(TAG, "Failed to create SD Init task");
 #ifdef CONFIG_WITH_SCREEN

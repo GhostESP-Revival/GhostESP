@@ -43,11 +43,11 @@ static bool s_cst820_bus_owned = false;
 #define TOUCH_SCL_PIN 17
 #endif
 #else
-#define TOUCH_I2C_PORT 0
-#define TOUCH_INT_PIN CYD28_TouchC_INT
-#define TOUCH_RST_PIN CYD28_TouchC_RST
-#define TOUCH_SDA_PIN CYD28_TouchC_SDA
-#define TOUCH_SCL_PIN CYD28_TouchC_SCL
+#define TOUCH_I2C_PORT CONFIG_LV_I2C_TOUCH_PORT
+#define TOUCH_INT_PIN CONFIG_LV_CST820_INT
+#define TOUCH_RST_PIN CONFIG_LV_CST820_RST
+#define TOUCH_SDA_PIN CONFIG_LV_CST820_SDA
+#define TOUCH_SCL_PIN CONFIG_LV_CST820_SCL
 #endif
 
 esp_err_t cst820_i2c_read(uint8_t reg_addr, uint8_t *data, size_t len) {
@@ -69,6 +69,7 @@ static void cst820_reset_pins(void) {
     /* CST816-style panels hold the IC in reset until RST is toggled low and
      * released high. Without this the IC never ACKs on I2C. */
     if (GPIO_IS_VALID_GPIO(TOUCH_INT_PIN)) {
+#if CONFIG_LV_CST820_PULSE_INT_ON_RESET
         gpio_set_direction(TOUCH_INT_PIN, GPIO_MODE_OUTPUT);
         gpio_set_level(TOUCH_INT_PIN, 1);
         vTaskDelay(pdMS_TO_TICKS(1));
@@ -78,6 +79,11 @@ static void cst820_reset_pins(void) {
         /* The CST816S drives INT as an open-drain output. Hand the pin back
          * to the IC instead of leaving it forced high, or its interrupt
          * (and test) pulses get shorted. */
+        gpio_set_direction(TOUCH_INT_PIN, GPIO_MODE_INPUT);
+        gpio_set_pull_mode(TOUCH_INT_PIN, GPIO_PULLUP_ONLY);
+#endif
+#else
+        /* CST816D INT is an IC-driven input to the ESP; never drive it. */
         gpio_set_direction(TOUCH_INT_PIN, GPIO_MODE_INPUT);
         gpio_set_pull_mode(TOUCH_INT_PIN, GPIO_PULLUP_ONLY);
 #endif
@@ -157,8 +163,21 @@ static void convert_raw_xy(int16_t raw_x, int16_t raw_y, int16_t *x, int16_t *y)
     // rotate 90 degrees
     ESP_LOGV(TAG, "Raw: x=%d, y=%d, Converted: x=%d, y=%d", raw_x, raw_y, *x, *y);
 #else
-    *x = raw_x;
-    *y = raw_y;
+    int16_t tx = raw_x;
+    int16_t ty = raw_y;
+#if CONFIG_LV_CST820_SWAPXY
+    int16_t tmp = tx;
+    tx = ty;
+    ty = tmp;
+#endif
+#if CONFIG_LV_CST820_INVERT_X
+    tx = (int16_t)(LV_HOR_RES - 1 - tx);
+#endif
+#if CONFIG_LV_CST820_INVERT_Y
+    ty = (int16_t)(LV_VER_RES - 1 - ty);
+#endif
+    *x = tx;
+    *y = ty;
 #endif
 }
 

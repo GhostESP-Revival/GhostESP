@@ -142,6 +142,8 @@ void handle_camerastream_cmd(int argc, char **argv) {
         esp_err_t ret = camera_stream_start();
         if (ret == ESP_OK) {
             glog("[CAM_STREAM] Started - visit http://ghostesp.local/camera\n");
+        } else if (camera_stream_is_thermal_shutdown()) {
+            glog("[CAM_STREAM] Disabled: device is too hot, wait for it to cool down\n");
         } else {
             glog("[CAM_STREAM] Failed to start\n");
         }
@@ -159,6 +161,13 @@ void handle_camerastream_cmd(int argc, char **argv) {
         glog("  PSRAM:      %s\n", st.using_psram ? "YES" : "NO");
         glog("  Client:     %s\n", st.client_count > 0 ? "connected" : "none");
         glog("  Frames:     %d\n", st.frames_sent);
+        float temp_c = 0.0f;
+        if (camera_stream_get_temperature_c(&temp_c)) {
+            glog("  Chip temp:  %.1f C\n", (double)temp_c);
+        } else {
+            glog("  Chip temp:  unavailable\n");
+        }
+        glog("  Thermal:    %s\n", camera_stream_is_thermal_shutdown() ? "OVERHEATED (camera disabled)" : "normal");
     } else if (strcmp(argv[1], "quality") == 0) {
         if (argc < 3) {
             glog("Usage: camerastream quality <1-100>\n");
