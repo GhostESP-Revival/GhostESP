@@ -33,6 +33,14 @@ void status_anim_spiral_step(TickType_t now, int frame, const StatusAnimGfx *gfx
     // Spiral parameters
     float spiral_tightness = 0.25f; // How tight the spiral is (lower = tighter, higher = wider)
     int spiral_thickness = 3; // Thickness of the spiral line
+
+    // Short panels: keep the whole spiral inside the height, with a thinner
+    // line and tighter turns so they stay distinct
+    if (gfx->height < 64) {
+        spiral_thickness = 1;
+        spiral_tightness = 0.6f;
+        max_radius = center_y - spiral_thickness;
+    }
     
     // Rotate the unit vector incrementally instead of calling sin/cos per radius
     // (identical math: angle(r) = frame*rotation_speed + r*tightness)
