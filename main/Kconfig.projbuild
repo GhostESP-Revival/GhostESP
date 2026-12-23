@@ -454,6 +454,15 @@ menu "Ghost ESP Options"
             help
                 GPIO connected to the AtomS3R user button.
                 
+        config M5STACK_STICKS3
+            bool "M5Stack StickS3 board support"
+            default n
+            depends on WITH_SCREEN && IDF_TARGET_ESP32S3
+            select LV_I2C
+            help
+                Power up the StickS3 display and 5 V rail through the M5PM1,
+                read the battery from it and use the two keys for navigation.
+
         config USE_IO_EXPANDER
             bool "Enable IO Expander (TCA9535)"
             default n

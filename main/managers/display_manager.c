@@ -14,6 +14,9 @@
 #ifdef CONFIG_USE_C5_PARLIO_DISPLAY
 #include "lvgl_tft/banshee_c5_parlio.h"
 #endif
+#ifdef CONFIG_M5STACK_STICKS3
+#include "lvgl_tft/sticks3.h"
+#endif
 #ifdef CONFIG_WAVESHARE_C5_35_LCD
 #include "lvgl_tft/ws_c5_exio.h"
 #endif
@@ -1267,7 +1270,27 @@ static bool get_battery_info(uint8_t *percentage, bool *is_charging) {
     }
 #endif
 
-#ifdef CONFIG_HAS_FUEL_GAUGE
+#if defined(CONFIG_M5STACK_STICKS3)
+    static int64_t last_poll_ms = -5000;
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    if (now_ms - last_poll_ms >= 5000) {
+        last_poll_ms = now_ms;
+        uint16_t mv = 0;
+        bool usb = false;
+        if (sticks3_read_power(&mv, &usb) == ESP_OK && mv > 0) {
+            /* Linear estimate over the usable range of the 250 mAh cell. */
+            int pct = ((int)mv - 3300) * 100 / (4150 - 3300);
+            *percentage = (uint8_t)(pct < 0 ? 0 : pct > 100 ? 100 : pct);
+            *is_charging = usb;
+            result = true;
+        }
+    }
+    if (!result && last_valid_cache) {
+        *percentage = last_pct_cache;
+        *is_charging = last_chg_cache;
+        result = true;
+    }
+#elif defined(CONFIG_HAS_FUEL_GAUGE)
 #ifdef CONFIG_USE_ESPRESSIF_MAX17048
     /* The component backend polls in its own task. UI callbacks only copy a
      * snapshot and never wait for I2C or write battery state to NVS. */
@@ -2419,6 +2442,12 @@ ESP_LOGI(TAG, "T-Deck trackball ISRs registered");
   /* Panel power, LCD reset and touch reset are on the 0x24 I/O expander;
    * bring it up once before the ST7796 and FT6336 are initialized. */
   ws_c5_exio_init();
+#endif
+#if defined(CONFIG_M5STACK_STICKS3)
+  /* The LCD supply must be on before the panel is initialized. */
+  sticks3_init();
+  /* The two keys are handled by their own block in the input task. */
+  for (int i = 0; i < 5; i++) joysticks[i].pin = -1;
 #endif
   lvgl_driver_init();
 #endif
@@ -5300,6 +5329,58 @@ void hardware_input_task(void *pvParameters) {
       for (size_t m = 0; m < last_pressed_len; ++m) {
         last_pressed_keys[m] = gkeyboard.key_list_buffer[m];
       }
+#endif
+
+#ifdef CONFIG_M5STACK_STICKS3
+    /* KEY1: press = Select, hold = Up.  KEY2: press = Down, hold = Back.
+     * A hold acts as soon as the threshold is reached. */
+    {
+      static struct {
+        bool down, done;
+        uint32_t since;
+      } keys[2];
+      static const int press_index[2] = {1, 4};
+      const uint32_t HOLD_MS = 600;
+      uint32_t now_ms = dm_now_ms();
+
+      for (int k = 0; k < 2; k++) {
+        bool down = sticks3_key_pressed(k);
+        bool held = false, released = false;
+
+        if (down && !keys[k].down) {
+          keys[k].since = now_ms;
+          keys[k].done = false;
+          last_touch_time = xTaskGetTickCount();
+          if (is_backlight_dimmed || is_backlight_off) {
+            set_backlight_brightness(100);
+            is_backlight_dimmed = false;
+            is_backlight_off = false;
+            keys[k].done = true; /* this press only wakes the screen */
+          }
+        } else if (down && !keys[k].done && now_ms - keys[k].since >= HOLD_MS) {
+          held = true;
+        } else if (!down && keys[k].down && !keys[k].done) {
+          released = true;
+        }
+        keys[k].down = down;
+        if (!held && !released) continue;
+        keys[k].done = true;
+
+        InputEvent event = {0};
+        if (held && k == 1) {
+          event.type = INPUT_TYPE_EXIT_BUTTON;
+          event.data.exit_pressed = true;
+          xQueueSend(input_queue, &event, pdMS_TO_TICKS(10));
+        } else {
+          event.type = INPUT_TYPE_JOYSTICK;
+          event.data.joystick_index = held ? 2 : press_index[k];
+          event.data.joystick_pressed = true;
+          xQueueSend(input_queue, &event, pdMS_TO_TICKS(10));
+          event.data.joystick_pressed = false;
+          xQueueSend(input_queue, &event, pdMS_TO_TICKS(10));
+        }
+      }
+    }
 #endif
 
 #ifdef CONFIG_USE_ATOMS3R_BUTTON
