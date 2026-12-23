@@ -269,6 +269,15 @@ menu "Ghost ESP Options"
         help
             Enable support for JC3248W535EN LCD.
 
+    config ARDUINO_NESSO_N1
+        bool "Enable Arduino Nesso N1"
+        default n
+        depends on IDF_TARGET_ESP32C6 && WITH_SCREEN && USE_TOUCHSCREEN
+        help
+            Arduino Nesso N1 (ESP32-C6, ST7789 240x135, FT6336 touch, SX1262).
+            LCD reset and backlight, keys and LoRa rails are on two
+            PI4IOE5V6408 I/O expanders.
+
     config WAVESHARE_C5_35_LCD
         bool "Enable Waveshare ESP32-C5-Touch-LCD-3.5"
         default n
@@ -1378,6 +1387,9 @@ menu "Ghost ESP Options"
 
                 config LORA_TCXO_1V8
                     bool "1.8 V (Heltec V3)"
+
+                config LORA_TCXO_3V0
+                    bool "3.0 V (Arduino Nesso N1)"
 
                 config LORA_TCXO_3V3
                     bool "3.3 V (Elecrow CrowPanel module)"

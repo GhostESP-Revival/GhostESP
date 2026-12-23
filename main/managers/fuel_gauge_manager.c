@@ -208,6 +208,11 @@ static uint8_t bq27220_read_byte(uint8_t reg) {
 }
 
 static esp_err_t fuel_gauge_configure(void) {
+#ifdef CONFIG_ARDUINO_NESSO_N1
+    // The configuration sequence below does not use the BQ27220 command set,
+    // so leave the gauge settings untouched and only read from it.
+    return ESP_OK;
+#endif
     // Check if device is sealed first
     bool is_sealed = bq27220_is_sealed();
     ESP_LOGI(TAG, "Device is %s", is_sealed ? "sealed" : "unsealed");

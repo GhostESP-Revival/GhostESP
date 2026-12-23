@@ -414,6 +414,7 @@ def get_build_targets() -> List[Dict[str, str]]:
         {"name": "CrowPanel Advance 2.4-inch", "idf_target": "esp32s3", "sdkconfig_file": "configs/sdkconfig.crowpanel_advance24", "zip_name": "CrowPanel_Advance_2.4inch.zip"},
         {"name": "CrowPanel Advance 2.8-inch", "idf_target": "esp32s3", "sdkconfig_file": "configs/sdkconfig.crowpanel_advance28", "zip_name": "CrowPanel_Advance_2.8inch.zip"},
         {"name": "Freenove FNK0104B", "idf_target": "esp32s3", "sdkconfig_file": "configs/sdkconfig.freenove_fnk0104b", "zip_name": "Freenove_FNK0104B.zip"},
+        {"name": "Arduino Nesso N1", "idf_target": "esp32c6", "sdkconfig_file": "configs/sdkconfig.nesso_n1", "zip_name": "Arduino_Nesso_N1.zip"},
         {"name": "CrowPanel Advance 3.5-inch", "idf_target": "esp32s3", "sdkconfig_file": "configs/sdkconfig.crowpanel_advance35", "zip_name": "CrowPanel_Advance_3.5inch.zip"},
         {"name": "CrowPanel Advance 4.3-inch", "idf_target": "esp32s3", "sdkconfig_file": "configs/sdkconfig.crowpanel_advance43", "zip_name": "CrowPanel_Advance_4.3inch.zip"},
         {"name": "CrowPanel Advance 5-inch", "idf_target": "esp32s3", "sdkconfig_file": "configs/sdkconfig.crowpanel_advance5", "zip_name": "CrowPanel_Advance_5inch.zip"},

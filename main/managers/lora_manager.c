@@ -492,6 +492,9 @@ bool lora_manager_get_hw(lora_hw_t *out) {
 #if CONFIG_LORA_TCXO_DISABLED
     out->tcxo_controlled = false;
     out->tcxo_voltage_code = 0;
+#elif defined(CONFIG_LORA_TCXO_3V0)
+    out->tcxo_controlled = true;
+    out->tcxo_voltage_code = 0x06;
 #elif CONFIG_LORA_TCXO_3V3
     out->tcxo_controlled = true;
     out->tcxo_voltage_code = 0x07;

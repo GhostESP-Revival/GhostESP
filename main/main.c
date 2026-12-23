@@ -1049,6 +1049,11 @@ void app_main(void) {
         comm_tx = UART_PIN_NO_CHANGE;
         comm_rx = UART_PIN_NO_CHANGE;
 #endif
+#ifdef CONFIG_ARDUINO_NESSO_N1
+        /* No peer-comm header: leave GPIO6/7 alone. */
+        comm_tx = UART_PIN_NO_CHANGE;
+        comm_rx = UART_PIN_NO_CHANGE;
+#endif
 #ifdef CONFIG_CROWPANEL_EPAPER_42
         /* GPIO7 is the factory display-power enable, not a UART input. This
          * board has no wired peer-comm header, so leave the optional manager

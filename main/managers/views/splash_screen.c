@@ -167,6 +167,8 @@ void splash_create(void) {
     build_name = "CrowPanel Advance 7-inch";
   } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "freenove_fnk0104b") == 0) {
     build_name = "Freenove FNK0104B";
+  } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "arduino_nesso_n1") == 0) {
+    build_name = "Arduino Nesso N1";
   } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "tdeck") == 0) {
     build_name = "LilyGO T-Deck";
   }

@@ -738,6 +738,10 @@ static void sdmmc_card_print_info(const sdmmc_card_t *card) {
 }
 
 esp_err_t sd_card_init(void) {
+#ifdef CONFIG_ARDUINO_NESSO_N1
+  /* No SD slot on this board: probing one would detach the display. */
+  return ESP_ERR_NOT_SUPPORTED;
+#endif
   esp_err_t ret = ESP_FAIL;
 
   ESP_LOGI(TAG, "sd_card_init: starting, free internal RAM: %d bytes", 
@@ -1323,6 +1327,11 @@ esp_err_t sd_card_init(void) {
 
 // mount sd just-in-time for short io, then unmount after
 esp_err_t sd_card_mount_for_flush(bool *display_was_suspended) {
+#ifdef CONFIG_ARDUINO_NESSO_N1
+  /* No SD slot on this board: probing one would detach the display. */
+  if (display_was_suspended) *display_was_suspended = false;
+  return ESP_ERR_NOT_SUPPORTED;
+#endif
   SemaphoreHandle_t jit_mutex = sd_card_get_jit_mutex();
 
   if (!s_sd_log_levels_tuned) {
