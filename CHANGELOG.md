@@ -13,6 +13,10 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 - Added Banshee Lite support - @Billi-Green (#408)
 - Added IP5306 charger configuration and status support, and configured the Banshee Lite C5 to use its MAX17048 fuel gauge - @Billi-Green (#408)
 - Added GhostCam support with LED control and battery status in the WebUI - @Billi-Green (#447)
+- Added photo capture and video recording to the camera page, saved straight to your browser
+- Added a Cameras list to the camera page for switching between GhostESP cameras on the same Wi-Fi network
+- The camera now turns off when the chip reaches 65°C, shows a warning on the camera page and can be resumed once it cools to 55°C
+- Added a Sputnik SCR Peer build
 - Sentry now identifies GhostNet networks as GhostESP devices
 - Added Sentry settings to choose which devices appear and turn popups on or off
 - Added Sentry logs to help explain why no devices appear
@@ -36,6 +40,7 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 ### Changed
 
 - Banshee Lite C5 and Banshee C5 now refresh battery readings in the background - @Billi-Green (#443)
+- The Sputnik SCR build now uses the full 8 MB of flash, leaving more room for the app
 - Renamed Deauth to Reconnect Test and refreshed testing terminology
 - Improved Airspace Monitor alerts in crowded places
 - Airspace Monitor device rows stay in place while updating
@@ -61,6 +66,8 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 - Fixed encoder PIN entry opening Favorites while rotating through the bottom numpad row
 - Fixed GhostLink peers waiting indefinitely for each other's GPS stream
 - Fixed motion Discord webhooks crashing when WiFi time synchronization was already running
+- Fixed a crash when receiving LoRa messages, seen on the T-Deck Plus (#456)
+- Fixed the TWH Purple LED color showing as blue at boot on boards with separate RGB pins (#452)
 - Fixed BadUSB HID enumeration on affected ESP32-S3 boards, including Banshee Lite S3 - @14790897 (#440)
 - Fixed touch drag scrolling in Sentry settings
 - Improved Sentry scan reliability and added messages when a scanner fails to start
