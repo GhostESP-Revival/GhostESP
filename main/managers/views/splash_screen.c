@@ -153,6 +153,8 @@ void splash_create(void) {
     build_name = "M5Stack CoreS3-SE";
   } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "atoms3r") == 0) {
     build_name = "M5Stack AtomS3R";
+  } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "m5stack_sticks3") == 0) {
+    build_name = "M5Stack StickS3";
   } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "crowpanel_advance24") == 0) {
     build_name = "CrowPanel Advance 2.4-inch";
   } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "crowpanel_advance28") == 0) {

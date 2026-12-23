@@ -110,6 +110,7 @@ GhostESP runs on a variety of ESP32 boards with varying feature support. This co
       <tr><th scope="row">Heltec V3</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✓</td><td>✗</td><td>Status Display</td><td>✓</td><td>Manual</td><td>✗</td><td>✓</td></tr>
       <tr><th scope="row">M5Stack CoreS3-SE</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✓</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✗</td></tr>
       <tr><th scope="row">M5Stack AtomS3R</th><td>✓</td><td>✗</td><td>✓</td><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✓</td><td>has 1MB vfs partition</td><td>Manual</td><td>✗</td><td>✗</td></tr>
+      <tr><th scope="row">M5Stack StickS3</th><td>✓</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>Manual</td><td>✓</td><td>✗</td></tr>
     </tbody>
   </table>
 </div>
@@ -127,7 +128,7 @@ GhostESP runs on a variety of ESP32 boards with varying feature support. This co
 - **Ethernet** (`CONFIG_WITH_ETHERNET`) is enabled only on **Banshee S3**.
 - **Native USB SD passthrough** (`usbsd`) is present only on builds with `CONFIG_HAS_USB_MSC_SD`.
 - **USB keyboard host mode** (`usbkbd`) is **ESP32-S3 only**.
-- **Local BadUSB** (`CONFIG_HAS_BADUSB`) is built for Cardputer, Cardputer ADV, CrowPanel 1.28″ Rotary, T-Dongle-S3, TEmbed C1101, and Banshee S3. **VSENSE host detection** is **Banshee S3 only**; Banshee C5 is a remote-HID build without local BadUSB.
+- **Local BadUSB** (`CONFIG_HAS_BADUSB`) is built for Cardputer, Cardputer ADV, CrowPanel 1.28″ Rotary, T-Dongle-S3, TEmbed C1101, M5Stack StickS3, and Banshee S3. **VSENSE host detection** is **Banshee S3 only**; Banshee C5 is a remote-HID build without local BadUSB.
 - **Chameleon NFC** (`CONFIG_NFC_CHAMELEON`) is on by default for builds with BLE unless a profile explicitly disables it.
 
 ## Camera Support
@@ -167,6 +168,7 @@ The following table lists the vendor-specific boards supported by GhostESP with 
 | Cardputer ADV | ESP32-S3 | `CardputerADV.zip` | |
 | M5Stack CoreS3-SE | ESP32-S3 | `M5Stack_CoreS3-SE.zip` | |
 | M5Stack AtomS3R | ESP32-S3 | `M5Stack_AtomS3R.zip` | |
+| M5Stack StickS3 | ESP32-S3 | `M5Stack_StickS3.zip` | |
 | MarauderV4 | ESP32 | `MarauderV4_FlipperHub.zip` | |
 | Marauder V6 & AwokDual | ESP32 | `MarauderV6_AwokDual.zip` | |
 | Marauder V8 | ESP32-C5 | `MarauderV8.zip` | |
