@@ -5742,34 +5742,29 @@ void hardware_input_task(void *pvParameters) {
  #endif
 
 #ifdef CONFIG_ARDUINO_NESSO_N1
-    /* KEY1 is Select, KEY2 is Back. */
+    /* KEY1 is Select; KEY2 is the hardware power key, not handled here. */
     {
-      static bool key_down[2];
-      for (int k = 0; k < 2; k++) {
-        bool down = nesso_n1_key_pressed(k);
-        if (down == key_down[k]) continue;
-        key_down[k] = down;
+      static bool key_down;
+      bool down = nesso_n1_key_pressed(0);
+      if (down != key_down) {
+        key_down = down;
+        bool wake_only = false;
         if (down) {
           last_touch_time = xTaskGetTickCount();
           if (is_backlight_dimmed || is_backlight_off) {
             set_backlight_brightness(100);
             is_backlight_dimmed = false;
             is_backlight_off = false;
-            continue;
+            wake_only = true;
           }
         }
-        InputEvent event = {0};
-        if (k == 0) {
+        if (!wake_only) {
+          InputEvent event = {0};
           event.type = INPUT_TYPE_JOYSTICK;
           event.data.joystick_index = 1;
           event.data.joystick_pressed = down;
-        } else if (down) {
-          event.type = INPUT_TYPE_EXIT_BUTTON;
-          event.data.exit_pressed = true;
-        } else {
-          continue;
+          xQueueSend(input_queue, &event, pdMS_TO_TICKS(10));
         }
-        xQueueSend(input_queue, &event, pdMS_TO_TICKS(10));
       }
     }
 #endif
