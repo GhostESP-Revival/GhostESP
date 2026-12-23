@@ -681,6 +681,12 @@ static void update_menu_item(bool move_left) {
 // Move selection vertically for list and launcher layouts; direction: -1 up, +1 down.
 static void navigate_vertical(int direction, lv_anim_enable_t scroll_anim) {
     if (direction == 0) return;
+#ifdef CONFIG_M5STACK_STICKS3
+    /* No Left/Right keys: step through every item, whatever the layout. */
+    select_menu_item_with_scroll(selected_item_index + (direction > 0 ? 1 : -1), direction > 0,
+                                 scroll_anim);
+    return;
+#endif
     if (current_layout == MAIN_MENU_LAYOUT_HERO) {
         select_menu_item_with_scroll(selected_item_index + (direction > 0 ? 1 : -1), false,
                                      scroll_anim);
@@ -1060,7 +1066,7 @@ static void menu_item_event_handler(InputEvent *event) {
         } else {
             handle_keyboard_interactions(kv);
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
     } else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
         ESP_LOGI(TAG, "IO6 exit button pressed, staying on main menu");
         // On main menu, the exit button doesn't do anything since we're already at the top level

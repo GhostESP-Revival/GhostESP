@@ -2242,6 +2242,8 @@ void infrared_view_input_cb(InputEvent *event) {
                 ir_select_item(selected_ir_index - 1);
             }
         }
+#endif
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_M5STACK_STICKS3)
     } else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
         ESP_LOGI(TAG, "Exit button pressed, returning to previous IR level");
         back_event_cb(NULL);
@@ -2701,7 +2703,7 @@ static void start_ir_learning_task(void) {
     // Start IR learning task
     status_display_show_status("IR Ready");
     ir_learning_cancel = false;
-    xTaskCreate(ir_learning_task, "ir_learning", 4096, NULL, 5, &ir_learning_task_handle);
+    xTaskCreate(ir_learning_task, "ir_learning", 8192, NULL, 5, &ir_learning_task_handle);
 }
 
 void add_signal_cb(lv_event_t *e) {

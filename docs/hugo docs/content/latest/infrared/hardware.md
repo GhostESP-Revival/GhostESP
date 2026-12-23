@@ -12,6 +12,7 @@ GhostESP exposes IR features only when the board is built with IR RX or TX enabl
 - ESP32-S3 Cardputer / Cardputer ADV - IR transmit
 - LilyGo TEmbed C1101 - IR transmit and receive
 - M5Stack AtomS3R - IR transmit (TX only, no receiver)
+- M5Stack StickS3 - IR transmit and receive (hold the remote about 1 m away; Wi-Fi is paused while receiving)
 - Banshee (Poltergeist build) - IR transmit and receive
 - Banshee (Banshee C5 build) - IR transmit and receive
 

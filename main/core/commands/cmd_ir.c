@@ -681,7 +681,7 @@ void handle_ir_cmd(int argc, char **argv) {
         args->mode = IR_BG_MODE_RX;
         args->timeout_sec = timeout_sec;
         args->path[0] = '\0';
-        if (xTaskCreate(ir_rx_learn_task, "ir_rx", 4096, args, 5, &g_ir_rx_learn_task) != pdPASS) {
+        if (xTaskCreate(ir_rx_learn_task, "ir_rx", 8192, args, 5, &g_ir_rx_learn_task) != pdPASS) {
             glog("IR: failed to start RX task.\n");
             free(args);
             g_ir_rx_learn_task = NULL;

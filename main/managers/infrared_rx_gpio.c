@@ -48,6 +48,116 @@ static InfraredDecoderContext *ir_decoder = NULL;
 static volatile bool ir_rx_initialized = false;
 static volatile bool ir_rx_cancel_flag = false;
 
+#ifdef CONFIG_M5STACK_STICKS3
+/* The StickS3 receiver is read through the RMT peripheral, as the board
+ * documentation requires. The capture is handed to the same raw buffer the
+ * GPIO path fills, so decoding is shared. */
+#include "driver/rmt_rx.h"
+
+#define IR_RMT_SYMBOLS 256
+
+static rmt_channel_handle_t s_rmt_chan = NULL;
+static rmt_symbol_word_t s_rmt_symbols[IR_RMT_SYMBOLS];
+static volatile bool s_rmt_armed = false;
+
+static bool IRAM_ATTR ir_rmt_done(rmt_channel_handle_t chan, const rmt_rx_done_event_data_t *data,
+                                  void *arg) {
+    uint16_t len = 0;
+    ir_params.rawbuf[len++] = 1; /* placeholder for the mark start */
+    for (size_t i = 0; i < data->num_symbols && len + 2 <= IR_RX_BUFFER_SIZE; i++) {
+        rmt_symbol_word_t sym = data->received_symbols[i];
+        if (sym.duration0 == 0) break;
+        ir_params.rawbuf[len++] = sym.duration0 / IR_RX_TICK_US;
+        if (sym.duration1 == 0) break;
+        ir_params.rawbuf[len++] = sym.duration1 / IR_RX_TICK_US;
+    }
+    ir_params.rawlen = len;
+    ir_params.state = IR_RX_STATE_STOP;
+    s_rmt_armed = false;
+    return false;
+}
+
+static void ir_rmt_arm(void) {
+    if (!s_rmt_chan || s_rmt_armed) return;
+    const rmt_receive_config_t cfg = {
+        .signal_range_min_ns = 3000,              /* hardware glitch filter */
+        .signal_range_max_ns = IR_RX_TIMEOUT_US * 1000, /* idle = end of frame */
+    };
+    s_rmt_armed = true;
+    if (rmt_receive(s_rmt_chan, s_rmt_symbols, sizeof(s_rmt_symbols), &cfg) != ESP_OK) {
+        s_rmt_armed = false;
+    }
+}
+
+static void ir_rmt_close(void) {
+    if (!s_rmt_chan) return;
+    rmt_disable(s_rmt_chan);
+    rmt_del_channel(s_rmt_chan);
+    s_rmt_chan = NULL;
+    s_rmt_armed = false;
+}
+
+static bool ir_rmt_open(gpio_num_t pin) {
+    const rmt_rx_channel_config_t chan_cfg = {
+        .gpio_num = pin,
+        .clk_src = RMT_CLK_SRC_DEFAULT,
+        .resolution_hz = 1000000, /* 1 us */
+        .mem_block_symbols = 2 * SOC_RMT_MEM_WORDS_PER_CHANNEL,
+    };
+    if (rmt_new_rx_channel(&chan_cfg, &s_rmt_chan) != ESP_OK) {
+        s_rmt_chan = NULL;
+        return false;
+    }
+    const rmt_rx_event_callbacks_t cbs = {.on_recv_done = ir_rmt_done};
+    if (rmt_rx_register_event_callbacks(s_rmt_chan, &cbs, NULL) != ESP_OK ||
+        rmt_enable(s_rmt_chan) != ESP_OK) {
+        rmt_del_channel(s_rmt_chan);
+        s_rmt_chan = NULL;
+        return false;
+    }
+    return true;
+}
+
+/* With the backlight on, WiFi transmissions disturb the infrared receiver
+ * (several false pulses per second), so WiFi is paused while receiving. */
+#include "esp_wifi.h"
+#include "managers/ap_manager.h"
+#include "managers/wifi_manager.h"
+
+static bool s_ap_paused = false;
+static bool s_wifi_paused = false;
+
+static void ir_wifi_pause(void) {
+    int8_t power;
+    bool ap_running = false;
+    if (s_ap_paused || s_wifi_paused) return;
+    if (esp_wifi_get_max_tx_power(&power) != ESP_OK) return; /* WiFi not started */
+    wifi_manager_set_reconnect_hold(true);
+    ap_manager_get_status(&ap_running, NULL, NULL);
+    if (ap_running) {
+        ap_manager_stop_services();
+        s_ap_paused = true;
+    } else if (esp_wifi_stop() == ESP_OK) {
+        s_wifi_paused = true;
+    } else {
+        wifi_manager_set_reconnect_hold(false);
+        return;
+    }
+    vTaskDelay(pdMS_TO_TICKS(300)); /* the receiver settles after WiFi stops */
+}
+
+static void ir_wifi_resume(void) {
+    esp_err_t err = ESP_OK;
+    if (!s_ap_paused && !s_wifi_paused) return;
+    if (s_ap_paused) err = ap_manager_start_services();
+    else if (s_wifi_paused) err = esp_wifi_start();
+    if (err != ESP_OK) ESP_LOGW(TAG, "WiFi not restored: %s", esp_err_to_name(err));
+    s_ap_paused = false;
+    s_wifi_paused = false;
+    wifi_manager_set_reconnect_hold(false);
+}
+#endif
+
 // ISR for timeout - signal end of IR capture
 static void IRAM_ATTR ir_timeout_callback(void *arg) {
     if (ir_params.rawlen > 0) {
@@ -55,6 +165,7 @@ static void IRAM_ATTR ir_timeout_callback(void *arg) {
     }
 }
 
+#ifndef CONFIG_M5STACK_STICKS3
 // GPIO interrupt handler - captures edge timings
 static void IRAM_ATTR ir_gpio_isr_handler(void *arg) {
     uint32_t now_us = (uint32_t)esp_timer_get_time();
@@ -107,6 +218,7 @@ static void IRAM_ATTR ir_gpio_isr_handler(void *arg) {
         esp_timer_start_once(ir_timeout_timer, IR_RX_TIMEOUT_US);
     }
 }
+#endif
 
 bool infrared_manager_rx_init(void) {
     if (ir_rx_initialized) {
@@ -135,6 +247,9 @@ bool infrared_manager_rx_init(void) {
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_ANYEDGE  // Trigger on both edges
     };
+#ifdef CONFIG_M5STACK_STICKS3
+    io_conf.intr_type = GPIO_INTR_DISABLE; /* captured by RMT */
+#endif
 
     if (gpio_config(&io_conf) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to configure GPIO %d", rx_pin);
@@ -168,6 +283,19 @@ bool infrared_manager_rx_init(void) {
     ir_params.pin = rx_pin;
     ir_params.state = IR_RX_STATE_IDLE;
 
+#ifdef CONFIG_M5STACK_STICKS3
+    if (!ir_rmt_open(rx_pin)) {
+        ESP_LOGE(TAG, "Failed to open the RMT receive channel");
+        infrared_decoder_free(ir_decoder);
+        ir_decoder = NULL;
+        esp_timer_delete(ir_timeout_timer);
+        ir_timeout_timer = NULL;
+        return false;
+    }
+    /* The receiver output reaches the pin through a resistor divider: without
+     * the internal pull-up the idle level is below the input threshold. */
+    gpio_set_pull_mode(rx_pin, GPIO_PULLUP_ONLY);
+#else
     // Install ISR service (only if not already installed)
     esp_err_t isr_ret = gpio_install_isr_service(0);
     if (isr_ret != ESP_OK && isr_ret != ESP_ERR_INVALID_STATE) {
@@ -190,18 +318,32 @@ bool infrared_manager_rx_init(void) {
         return false;
     }
 
+#endif
+
+#ifdef CONFIG_M5STACK_STICKS3
+    ir_wifi_pause();
+#endif
+
     ir_rx_initialized = true;
     ir_rx_cancel_flag = false;
 
+#ifdef CONFIG_M5STACK_STICKS3
+    ESP_LOGI(TAG, "IR RX initialized on GPIO %d (RMT)", rx_pin);
+#else
     ESP_LOGI(TAG, "IR RX initialized on GPIO %d (GPIO interrupt mode)", rx_pin);
+#endif
     return true;
 }
 
 void infrared_manager_rx_deinit(void) {
     if (!ir_rx_initialized) return;
 
+#ifdef CONFIG_M5STACK_STICKS3
+    ir_rmt_close();
+#else
     // Remove ISR handler
     gpio_isr_handler_remove(ir_params.pin);
+#endif
 
     // Delete timer
     if (ir_timeout_timer) {
@@ -219,6 +361,10 @@ void infrared_manager_rx_deinit(void) {
     ir_rx_initialized = false;
     ir_rx_cancel_flag = false;
 
+#ifdef CONFIG_M5STACK_STICKS3
+    ir_wifi_resume();
+#endif
+
     ESP_LOGI(TAG, "IR RX deinitialized");
 }
 
@@ -232,7 +378,12 @@ bool infrared_manager_rx_is_initialized(void) {
 
 void infrared_manager_rx_suspend(void) {
     if (ir_rx_initialized) {
+#ifdef CONFIG_M5STACK_STICKS3
+        rmt_disable(s_rmt_chan); /* aborts the pending receive */
+        s_rmt_armed = false;
+#else
         gpio_intr_disable(ir_params.pin);
+#endif
         if (ir_timeout_timer) {
             esp_timer_stop(ir_timeout_timer);
         }
@@ -246,7 +397,11 @@ void infrared_manager_rx_resume(void) {
         ir_params.rawlen = 0;
         ir_params.overflow = false;
 
+#ifdef CONFIG_M5STACK_STICKS3
+        rmt_enable(s_rmt_chan);
+#else
         gpio_intr_enable(ir_params.pin);
+#endif
     }
 }
 
@@ -259,6 +414,79 @@ static void convert_raw_to_timings(uint32_t *timings, size_t *count, const volat
         (*count)++;
     }
 }
+
+#ifdef CONFIG_M5STACK_STICKS3
+#define IR_FIX_GAP_US 250       /* shorter pauses are dropouts inside a mark */
+#define IR_FIX_MIN_MARK_US 250  /* shorter first marks are noise */
+#define IR_FIX_MAX_MARK_US 10000 /* no remote sends longer marks */
+#define IR_FIX_MIN_TIMINGS 11
+
+static bool ir_fix_between(uint32_t v, uint32_t lo, uint32_t hi) { return v >= lo && v <= hi; }
+
+/* The StickS3 receiver drops out for a moment inside a mark and ends marks
+ * early, but the start-to-start period of each bit stays exact. Join the split
+ * marks; if the frame is NEC or Samsung32 (32 pulse-distance bits) rebuild it
+ * from the periods with nominal timings. The decoder still verifies the
+ * complement bytes. Returns false for noise. */
+static bool ir_sticks3_repair(uint32_t *t, size_t *count) {
+    size_t n = *count;
+
+    /* Header: 4.5 ms pause preceded by a 4.5 or 9 ms mark, possibly split. */
+    for (size_t sp = 1; sp < n && sp < 12; sp += 2) {
+        if (!ir_fix_between(t[sp], 4100, 4900)) continue;
+        uint32_t sum = 0, header = 0;
+        for (size_t i = sp; i-- > 0;) {
+            sum += t[i];
+            if (i % 2) continue; /* a mark must come first */
+            if (ir_fix_between(sum, 4100, 4900)) header = 4500;
+            else if (ir_fix_between(sum, 8400, 9600)) header = 9000;
+        }
+        if (!header) continue;
+
+        uint32_t bits = 0;
+        size_t got = 0, i = sp + 1;
+        while (got < 32 && i + 1 < n) {
+            uint32_t period = t[i] + t[i + 1];
+            while (t[i + 1] < IR_FIX_GAP_US && i + 3 < n) {
+                i += 2;
+                period += t[i] + t[i + 1];
+            }
+            if (ir_fix_between(period, 1700, 2700)) bits |= 1UL << got;
+            else if (!ir_fix_between(period, 800, 1500)) break;
+            got++;
+            i += 2;
+        }
+        if (got < 32 || i >= n) continue; /* the stop mark must follow */
+
+        size_t w = 0;
+        t[w++] = header;
+        t[w++] = 4500;
+        for (size_t b = 0; b < 32; b++) {
+            t[w++] = 560;
+            t[w++] = (bits >> b) & 1 ? 1690 : 560;
+        }
+        t[w++] = 560;
+        *count = w;
+        return true;
+    }
+
+    /* Any other signal: only join the split marks. */
+    size_t w = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (i % 2 == 0 && w > 1 && t[w - 1] < IR_FIX_GAP_US) {
+            w--; /* drop the short pause */
+            t[w - 1] += t[w] + t[i];
+        } else {
+            t[w++] = t[i];
+        }
+    }
+    *count = w;
+    for (size_t i = 0; i < w; i += 2) {
+        if (t[i] > IR_FIX_MAX_MARK_US) return false;
+    }
+    return w >= IR_FIX_MIN_TIMINGS && t[0] >= IR_FIX_MIN_MARK_US;
+}
+#endif
 
 bool infrared_manager_rx_receive(infrared_signal_t *signal, int timeout_ms) {
     if (!ir_rx_initialized || !signal) {
@@ -330,6 +558,13 @@ bool infrared_manager_rx_receive(infrared_signal_t *signal, int timeout_ms) {
 
             ESP_LOGI(TAG, "Converted to %zu timing values", timing_count);
 
+#ifdef CONFIG_M5STACK_STICKS3
+            if (!ir_sticks3_repair(timings, &timing_count)) {
+                ESP_LOGD(TAG, "Noise ignored (%zu timings)", timing_count);
+                continue; // Keep listening
+            }
+#endif
+
             // Try to decode using protocol decoder
             if (ir_decoder) {
                 infrared_decoder_reset(ir_decoder);
@@ -397,6 +632,10 @@ bool infrared_manager_rx_receive(infrared_signal_t *signal, int timeout_ms) {
             ESP_LOGI(TAG, "Raw signal stored: %zu timings", timing_count);
             return true;
         }
+
+#ifdef CONFIG_M5STACK_STICKS3
+        if (ir_params.state != IR_RX_STATE_STOP) ir_rmt_arm();
+#endif
 
         // Wait a bit before checking again
         vTaskDelay(pdMS_TO_TICKS(10));
