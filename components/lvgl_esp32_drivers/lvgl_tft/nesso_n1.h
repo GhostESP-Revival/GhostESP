@@ -10,7 +10,8 @@ esp_err_t nesso_n1_init(void);
 void nesso_n1_set_backlight(bool on);
 /* key: 0 = KEY1, 1 = KEY2 */
 bool nesso_n1_key_pressed(int key);
-/* The LNA must be off while the radio transmits. */
-void nesso_n1_lora_lna(bool on);
+/* The LNA must be off while the radio transmits: do not transmit unless
+ * switching it off returned ESP_OK. */
+esp_err_t nesso_n1_lora_lna(bool on);
 
 #endif

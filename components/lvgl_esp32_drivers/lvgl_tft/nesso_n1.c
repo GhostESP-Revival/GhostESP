@@ -142,7 +142,17 @@ bool nesso_n1_key_pressed(int key)
     return (in & (key == 0 ? E0_KEY1 : E0_KEY2)) == 0; /* active low */
 }
 
-void nesso_n1_lora_lna(bool on)
+esp_err_t nesso_n1_lora_lna(bool on)
 {
-    if (s_result == ESP_OK) (void)out_set(EXP0_ADDR, &s_out0, E0_LORA_LNA, on);
+    if (s_result != ESP_OK) return s_result;
+
+    /* The bus is shared with touch, keys and the gauge: retry a lost write. */
+    esp_err_t ret = ESP_FAIL;
+    for (int i = 0; i < 3 && ret != ESP_OK; i++) {
+        ret = out_set(EXP0_ADDR, &s_out0, E0_LORA_LNA, on);
+    }
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "LoRa LNA %s failed: %s", on ? "on" : "off", esp_err_to_name(ret));
+    }
+    return ret;
 }

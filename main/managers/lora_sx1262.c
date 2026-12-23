@@ -574,6 +574,20 @@ int lora_radio_init_profile(const lora_hw_t *hw, const lora_radio_profile_t *pro
         return -1;
     }
 
+    if (hw->rst_pin < 0) {
+        // No reset line: the chip may still be asleep from the last deinit,
+        // holding BUSY high until NSS falls. Clock a GetStatus without the
+        // usual BUSY wait to wake it; the next command waits for BUSY.
+        memset(s_spi_tx, 0, 4);
+        s_spi_tx[0] = OP_GET_STATUS;
+        spi_transaction_t wake = {
+            .length = 4 * 8,
+            .tx_buffer = s_spi_tx,
+            .rx_buffer = s_spi_rx,
+        };
+        RCHECK(spi_device_polling_transmit(s_dev, &wake), "wake");
+    }
+
     // Bring-up per datasheet: standby → regulator → calibrate → DIO2/TCXO.
     uint8_t p1[1];
     p1[0] = STANDBY_RC;
@@ -864,7 +878,7 @@ int lora_radio_send(const uint8_t *data, uint8_t len) {
             // 8 seconds in SX126x 15.625us units (24-bit big endian).
             uint8_t to[3] = {0x07, 0xD0, 0x00};
 #ifdef CONFIG_ARDUINO_NESSO_N1
-            nesso_n1_lora_lna(false);
+            if (nesso_n1_lora_lna(false) == ESP_OK)
 #endif
             r = cmdN(OP_SET_TX, to, 3);
         }
