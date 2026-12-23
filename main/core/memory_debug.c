@@ -12,8 +12,9 @@
 #include "sdkconfig.h"
 #include "suppress_noisy_logs.h"
 
-#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_IDF_TARGET_ESP32S3)
-#include "driver/temperature_sensor.h"
+#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_IDF_TARGET_ESP32S3) && defined(CONFIG_HAS_CAMERA)
+#define MEMORY_DEBUG_HAS_CHIP_TEMP 1
+#include "managers/camera_stream_manager.h"
 #endif
 
 #define MEMORY_DEBUG_TRACE_RECORDS 256
@@ -81,42 +82,28 @@ void memory_debug_log_snapshot(const char *reason) {
     }
 }
 
-#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_IDF_TARGET_ESP32S3)
-static void log_chip_temperature(temperature_sensor_handle_t sensor) {
+#ifdef MEMORY_DEBUG_HAS_CHIP_TEMP
+static void log_chip_temperature(void) {
     float celsius;
-    esp_err_t err = temperature_sensor_enable(sensor);
-    if (err == ESP_OK) {
-        err = temperature_sensor_get_celsius(sensor, &celsius);
-        esp_err_t disable_err = temperature_sensor_disable(sensor);
-        if (err == ESP_OK) err = disable_err;
-    }
-    if (err == ESP_OK) {
+    if (camera_stream_get_temperature_c(&celsius)) {
         ESP_LOGI("ghostcam", "ESP32-S3 chip temperature: %.1f C", (double)celsius);
     } else {
-        ESP_LOGW("ghostcam", "Chip temperature unavailable: %s", esp_err_to_name(err));
+        ESP_LOGW("ghostcam", "Chip temperature unavailable");
     }
 }
 #endif
 
 static void memory_debug_monitor_task(void *arg) {
     (void)arg;
-#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_IDF_TARGET_ESP32S3)
-    temperature_sensor_handle_t sensor = NULL;
-    const temperature_sensor_config_t config = TEMPERATURE_SENSOR_CONFIG_DEFAULT(20, 100);
-    esp_err_t err = temperature_sensor_install(&config, &sensor);
-    if (err == ESP_OK) {
-        log_chip_temperature(sensor);
-    } else {
-        sensor = NULL;
-        ESP_LOGW("ghostcam", "Chip temperature monitor unavailable: %s", esp_err_to_name(err));
-    }
+#ifdef MEMORY_DEBUG_HAS_CHIP_TEMP
+    log_chip_temperature();
 #endif
     TickType_t last_wake = xTaskGetTickCount();
     while (true) {
         vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(MEMORY_DEBUG_MONITOR_INTERVAL_MS));
         memory_debug_log_snapshot("periodic");
-#if defined(CONFIG_GHOSTCAM) && defined(CONFIG_IDF_TARGET_ESP32S3)
-        if (sensor) log_chip_temperature(sensor);
+#ifdef MEMORY_DEBUG_HAS_CHIP_TEMP
+        log_chip_temperature();
 #endif
     }
 }

@@ -17,6 +17,7 @@
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "driver/temperature_sensor.h"
 #include "nvs.h"
 #include "img_converters.h"
 #include "lwip/sockets.h"
@@ -34,14 +35,26 @@
 #include <time.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <math.h>
 #include <sys/time.h>
 #include <unistd.h>
 
 static const char *TAG = "camera_stream";
 
+#define CAMERA_THERMAL_SHUTDOWN_C 65.0f
+#define CAMERA_THERMAL_RESUME_C 55.0f
+#define CAMERA_THERMAL_POLL_MS 1000
+#define CAMERA_THERMAL_TEMP_INVALID INT_MIN
+
 static volatile bool stream_running = false;
 static volatile bool stream_active = false;
 static SemaphoreHandle_t s_camera_mutex;
+
+static temperature_sensor_handle_t s_thermal_sensor;
+static TaskHandle_t s_thermal_task;
+static volatile int s_temperature_decic = CAMERA_THERMAL_TEMP_INVALID;
+static volatile bool s_thermal_shutdown = false;
 
 static CameraStreamState stream_state = {
     .is_running = false,
@@ -127,6 +140,43 @@ static void camera_load_settings(void) {
     nvs_close(h);
 }
 
+static void camera_thermal_task(void *arg);
+static bool camera_thermal_read(float *out_celsius);
+
+bool camera_stream_get_temperature_c(float *out_celsius) {
+    int decic = s_temperature_decic;
+    if (decic == CAMERA_THERMAL_TEMP_INVALID) return false;
+    if (out_celsius) *out_celsius = (float)decic / 10.0f;
+    return true;
+}
+
+bool camera_stream_is_thermal_shutdown(void) {
+    return s_thermal_shutdown;
+}
+
+static void camera_thermal_start(void) {
+    if (s_thermal_sensor || s_thermal_task) return;
+
+    const temperature_sensor_config_t config = TEMPERATURE_SENSOR_CONFIG_DEFAULT(20, 100);
+    esp_err_t err = temperature_sensor_install(&config, &s_thermal_sensor);
+    if (err != ESP_OK) {
+        s_thermal_sensor = NULL;
+        glog("[CAM_THERMAL] Temperature sensor unavailable: %s\n", esp_err_to_name(err));
+        return;
+    }
+    float celsius = 0.0f;
+    if (camera_thermal_read(&celsius)) {
+        glog("[CAM_THERMAL] Chip temperature: %.1f C (shutdown %.1f C, resume %.1f C)\n",
+             (double)celsius, (double)CAMERA_THERMAL_SHUTDOWN_C, (double)CAMERA_THERMAL_RESUME_C);
+    }
+    if (xTaskCreate(camera_thermal_task, "cam_thermal", 4096, NULL, 3, &s_thermal_task) != pdPASS) {
+        s_thermal_task = NULL;
+        temperature_sensor_uninstall(s_thermal_sensor);
+        s_thermal_sensor = NULL;
+        glog("[CAM_THERMAL] Failed to start temperature monitor\n");
+    }
+}
+
 void camera_stream_init(void) {
     if (!s_camera_mutex) s_camera_mutex = xSemaphoreCreateMutex();
     if (!s_camera_mutex) glog("[CAM_STREAM] Cannot allocate camera mutex\n");
@@ -134,6 +184,7 @@ void camera_stream_init(void) {
     stream_state.frames_sent = 0;
     stream_state.client_count = 0;
     camera_load_settings();
+    camera_thermal_start();
     glog("[CAM_STREAM] Initialized (%s, quality %d, %d fps)\n",
          framesize_to_name(stream_state.frame_size), stream_state.quality, stream_state.fps_target);
 }
@@ -243,7 +294,9 @@ static void camera_idle_locked(void) {
 esp_err_t camera_stream_start(void) {
     if (!camera_lock()) return ESP_ERR_NO_MEM;
     esp_err_t result = ESP_OK;
-    if (!stream_running) {
+    if (s_thermal_shutdown) {
+        result = ESP_ERR_INVALID_STATE;
+    } else if (!stream_running) {
         if (stream_active || !motion_detector_stop()) {
             result = ESP_ERR_INVALID_STATE;
         } else {
@@ -272,7 +325,7 @@ void camera_stream_stop(void) {
 esp_err_t camera_stream_start_motion(void) {
     camera_stream_stop();
     if (!camera_lock()) return ESP_ERR_NO_MEM;
-    esp_err_t result = (stream_active || stream_running)
+    esp_err_t result = (s_thermal_shutdown || stream_active || stream_running)
                        ? ESP_ERR_INVALID_STATE : motion_detector_start();
     xSemaphoreGive(s_camera_mutex);
     return result;
@@ -282,7 +335,8 @@ esp_err_t camera_stream_start_motion(void) {
  * viewer has claimed the camera. This also excludes resolution changes. */
 static bool camera_begin_locked_capture(bool viewer) {
     if (!camera_lock()) return false;
-    if ((viewer && (!stream_running || stream_active)) ||
+    if (s_thermal_shutdown ||
+        (viewer && (!stream_running || stream_active)) ||
         g_motion_detector.is_running || !motion_detector_stop()) {
         xSemaphoreGive(s_camera_mutex);
         return false;
@@ -312,6 +366,46 @@ static void camera_release_viewer(void) {
     camera_idle_locked();
     stream_active = false;
     xSemaphoreGive(s_camera_mutex);
+}
+
+static bool camera_thermal_read(float *out_celsius) {
+    if (!s_thermal_sensor) return false;
+    if (temperature_sensor_enable(s_thermal_sensor) != ESP_OK) return false;
+    float celsius = 0.0f;
+    esp_err_t err = temperature_sensor_get_celsius(s_thermal_sensor, &celsius);
+    esp_err_t disable_err = temperature_sensor_disable(s_thermal_sensor);
+    if (err != ESP_OK || disable_err != ESP_OK || !isfinite(celsius)) return false;
+    s_temperature_decic = (int)lroundf(celsius * 10.0f);
+    if (out_celsius) *out_celsius = celsius;
+    return true;
+}
+
+static void camera_thermal_disable_camera(void) {
+    camera_stream_stop();
+    (void)motion_detector_stop();
+    if (!camera_lock()) return;
+    if (!stream_active) camera_idle_locked();
+    xSemaphoreGive(s_camera_mutex);
+}
+
+static void camera_thermal_task(void *arg) {
+    (void)arg;
+    while (true) {
+        float celsius = 0.0f;
+        if (camera_thermal_read(&celsius)) {
+            if (!s_thermal_shutdown && celsius >= CAMERA_THERMAL_SHUTDOWN_C) {
+                s_thermal_shutdown = true;
+                glog("[CAM_THERMAL] Chip temperature %.1f C reached %.1f C; disabling camera\n",
+                     (double)celsius, (double)CAMERA_THERMAL_SHUTDOWN_C);
+                camera_thermal_disable_camera();
+            } else if (s_thermal_shutdown && celsius <= CAMERA_THERMAL_RESUME_C) {
+                s_thermal_shutdown = false;
+                glog("[CAM_THERMAL] Chip temperature %.1f C cooled below %.1f C; camera re-enabled\n",
+                     (double)celsius, (double)CAMERA_THERMAL_RESUME_C);
+            }
+        }
+        vTaskDelay(pdMS_TO_TICKS(CAMERA_THERMAL_POLL_MS));
+    }
 }
 
 void camera_stream_set_quality(int quality) {
@@ -420,7 +514,7 @@ esp_err_t camera_stream_api_handler(httpd_req_t *req) {
 
 /* 0 = unchanged, 1 = camera reinitialized, -1 = unrecoverable failure */
 static int camera_stream_apply_pending_config(void) {
-    if (!stream_running) return -1;
+    if (!stream_running || s_thermal_shutdown) return -1;
 
     if ((int)stream_state.frame_size != s_applied_frame_size) {
         int previous_size = s_applied_frame_size;
@@ -491,6 +585,17 @@ esp_err_t camera_stream_status_http_handler(httpd_req_t *req) {
     cJSON_AddBoolToObject(root, "browser_hmirror", true);
     cJSON_AddBoolToObject(root, "psram", st.using_psram);
     cJSON_AddBoolToObject(root, "client", st.client_count > 0);
+    float temperature_c = 0.0f;
+    bool temperature_available = camera_stream_get_temperature_c(&temperature_c);
+    cJSON_AddBoolToObject(root, "temperature_available", temperature_available);
+    if (temperature_available) {
+        cJSON_AddNumberToObject(root, "temperature_c", (double)temperature_c);
+    } else {
+        cJSON_AddNullToObject(root, "temperature_c");
+    }
+    cJSON_AddBoolToObject(root, "overheated", s_thermal_shutdown);
+    cJSON_AddNumberToObject(root, "thermal_limit_c", CAMERA_THERMAL_SHUTDOWN_C);
+    cJSON_AddNumberToObject(root, "thermal_resume_c", CAMERA_THERMAL_RESUME_C);
     char *out = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (!out) {
@@ -924,6 +1029,10 @@ esp_err_t camera_stream_motion_post_http_handler(httpd_req_t *req) {
     }
 
     if (start_failed) {
+        if (camera_stream_is_thermal_shutdown()) {
+            return camera_send_json_error(req, "503 Service Unavailable",
+                                          "Camera is too hot. Wait for it to cool down.");
+        }
         return camera_send_json_error(req, "500 Internal Server Error",
                                       "Failed to start motion detection.");
     }
@@ -1502,6 +1611,19 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "@media(max-width:640px){.bottom-bar{padding-bottom:max(18px,env(safe-area-inset-bottom))}.shutter-row{gap:18px}.settings-sheet{left:0;right:0;width:100%;max-width:100%;border-left:0;box-shadow:none}}\n"
         "@media(max-height:520px){.top-bar{padding-top:8px;padding-bottom:16px}.bottom-bar{gap:10px;padding-top:24px;padding-bottom:12px}.modes{padding:5px 14px}.shutter{width:64px;height:64px}.side-btn{width:44px;height:44px}.sheet-header{padding-top:10px;padding-bottom:6px}.sheet-tabs{margin-top:6px}.sheet-body{padding-top:8px}}\n"
         "@media(prefers-reduced-motion:reduce){.spinner{animation:none}}\n"
+        ".thermal-overlay{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(0,0,0,.74);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);animation:thermalIn .22s ease-out}\n"
+        "@keyframes thermalIn{from{opacity:0}to{opacity:1}}\n"
+        ".thermal-card{width:min(370px,100%);max-height:96%;overflow-y:auto;padding:30px 24px 24px;border-radius:28px;background:rgba(44,44,46,.97);border:1px solid rgba(255,255,255,.12);box-shadow:0 24px 64px rgba(0,0,0,.55);text-align:center;color:#fff}\n"
+        ".thermal-icon{width:78px;height:78px;margin:0 auto 18px;border-radius:50%;display:flex;align-items:center;justify-content:center;background:rgba(255,69,58,.16);color:#ff6961;transition:background .2s,color .2s}\n"
+        ".thermal-icon svg{width:40px;height:40px;display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}\n"
+        ".thermal-card h2{margin:0 0 10px;font-size:1.34rem;line-height:1.2;font-weight:700;letter-spacing:-.02em}\n"
+        ".thermal-card p{margin:0;color:var(--muted);font-size:.94rem;line-height:1.45}\n"
+        ".thermal-temp{display:inline-flex;align-items:center;justify-content:center;margin-top:18px;padding:8px 14px;border-radius:999px;background:rgba(255,255,255,.08);font-family:var(--mono);font-size:.84rem;color:#fff}\n"
+        ".thermal-wait{display:flex;align-items:center;justify-content:center;gap:9px;margin-top:18px;color:var(--muted);font-size:.82rem}\n"
+        ".thermal-resume{margin-top:20px;width:100%;min-height:48px;border-radius:14px;background:#0a84ff;color:#fff;font-size:.95rem;font-weight:700;transition:transform .1s}\n"
+        ".thermal-resume:active{transform:scale(.98)}\n"
+        ".thermal-card.cooled .thermal-icon{background:rgba(48,209,88,.16);color:var(--good)}\n"
+        ".thermal-card.cooled .thermal-wait{display:none}\n"
         "</style></head><body><div class=\"camera-app\" id=\"cameraApp\">\n"
         "<div class=\"viewfinder\"><img id=\"stream\" alt=\"Camera stream\" hidden><div class=\"loading\" id=\"loading\" aria-hidden=\"true\"><span class=\"spinner\"></span><span>Connecting</span></div></div>\n"
         "<header class=\"top-bar\"><div class=\"top-left\"><button class=\"icon-btn\" id=\"light\" type=\"button\" title=\"Toggle GhostCam LED\" aria-label=\"Toggle light\" hidden><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M13 2 4 14h6l-1 8 9-12h-6l1-8z\"/></svg></button></div><button class=\"status\" id=\"status\" type=\"button\" aria-haspopup=\"dialog\" aria-controls=\"cameraPicker\"><span>Cameras <span aria-hidden=\"true\">&#9662;</span></span><span class=\"status-state\"><span class=\"dot\" aria-hidden=\"true\"></span><span id=\"statusText\" aria-live=\"polite\">Starting</span></span></button><div class=\"top-right\"><button class=\"icon-btn\" id=\"settings-btn\" type=\"button\" title=\"Camera settings\" aria-label=\"Open camera settings\">&#9881;</button></div></header>\n"
@@ -1565,6 +1687,16 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "<button type=\"button\" class=\"pill-btn\" id=\"cameraRefresh\">Refresh</button>\n"
         "<form id=\"cameraAddress\"><input class=\"text-input\" id=\"cameraIP\" aria-label=\"Camera IP address\" placeholder=\"Camera IP address\" type=\"text\" required maxlength=\"15\" inputmode=\"decimal\" autocomplete=\"off\"><button class=\"pill-btn primary\" type=\"submit\">Open</button></form>\n"
         "</div></dialog>\n"
+        "<div class=\"thermal-overlay\" id=\"thermalOverlay\" role=\"alertdialog\" aria-modal=\"true\" aria-labelledby=\"thermalTitle\" aria-describedby=\"thermalDesc\" hidden>\n"
+        "<div class=\"thermal-card\" id=\"thermalCard\">\n"
+        "<div class=\"thermal-icon\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\"><path d=\"M14 14.76V5a2 2 0 0 0-4 0v9.76a4 4 0 1 0 4 0z\"/><path d=\"M12 9v7\"/></svg></div>\n"
+        "<h2 id=\"thermalTitle\">Camera Needs to Cool Down</h2>\n"
+        "<p id=\"thermalDesc\">The device is too hot. The camera has been turned off to protect it. Wait for it to cool down before using the camera again.</p>\n"
+        "<div class=\"thermal-temp\" id=\"thermalTemp\">Device temperature unavailable</div>\n"
+        "<div class=\"thermal-wait\"><span class=\"spinner\"></span><span>Waiting for it to cool down...</span></div>\n"
+        "<button class=\"thermal-resume\" id=\"thermalResume\" type=\"button\" hidden>Resume Camera</button>\n"
+        "</div>\n"
+        "</div>\n"
         "<script>\n"
         "(function(){\n"
         "var stream=document.getElementById('stream'),loading=document.getElementById('loading'),statusEl=document.getElementById('status'),statusText=document.getElementById('statusText'),cameraApp=document.getElementById('cameraApp'),toggle=document.getElementById('toggle'),quality=document.getElementById('quality'),qualityValue=document.getElementById('qualityValue'),resolution=document.getElementById('resolution'),fps=document.getElementById('fps'),snapBtn=document.getElementById('snap'),shutterBtn=document.getElementById('shutter'),lightBtn=document.getElementById('light'),vflipBtn=document.getElementById('vflip'),hmirrorBtn=document.getElementById('hmirror'),hmirrorState=document.getElementById('hmirrorState'),modePhotoBtn=document.getElementById('mode-photo'),modeVideoBtn=document.getElementById('mode-video'),settingsBtn=document.getElementById('settings-btn'),settingsSheet=document.getElementById('settings-sheet'),settingsBackdrop=document.getElementById('sheet-backdrop'),settingsClose=document.getElementById('settings-close'),noticeEl=document.getElementById('notice'),desired=false,mode='photo',lightOn=false,lightSeq=0,startTimer=null,retryTimer=null,reloadTimer=null,noticeTimer=null,reconfiguring=false;\n"
@@ -1572,6 +1704,7 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "var lightSetting=document.getElementById('light-setting'),lightState=document.getElementById('lightState'),lightInfo=document.getElementById('lightInfo'),settingsTabButtons=document.querySelectorAll('[data-settings-tab]'),settingsPanels=document.querySelectorAll('[data-settings-panel]'),settingsTabName='camera';\n"
         "var rotation=document.getElementById('previewRotation'),view,localFlip={},defaultFlip={vflip:false,hmirror:false};\n"
         "var webhookUrl=document.getElementById('webhookUrl'),webhookSave=document.getElementById('webhookSave'),webhookClear=document.getElementById('webhookClear'),webhookState=document.getElementById('webhookState'),webhookHint=document.getElementById('webhookHint'),webhookBusy=false;\n"
+        "var thermalOverlay=document.getElementById('thermalOverlay'),thermalCard=document.getElementById('thermalCard'),thermalTitle=document.getElementById('thermalTitle'),thermalDesc=document.getElementById('thermalDesc'),thermalTemp=document.getElementById('thermalTemp'),thermalResume=document.getElementById('thermalResume'),thermalOverheated=false,thermalTempC=null,thermalTimer=null;\n"
         "var START_DELAY=1500,RETRY_DELAY=2500;\n"
         "var REC_SUPPORTED=!!(window.MediaRecorder&&HTMLCanvasElement.prototype.captureStream);\n"
         "var rec=null,recChunks=[],recStream=null,recCanvas=null,recCtx=null,recRaf=null,recTimer=null,recStart=0,recInterval=66,recLastDraw=0;\n"
@@ -1627,7 +1760,11 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "function setStatus(text,state){statusText.textContent=text;statusEl.dataset.state=state||'';}\n"
         "function showNotice(text,good){if(!noticeEl)return;noticeEl.textContent=text;noticeEl.className='notice '+(good===true?'good':good===false?'bad':'');noticeEl.hidden=false;if(noticeTimer)clearTimeout(noticeTimer);noticeTimer=setTimeout(function(){noticeEl.hidden=true;noticeTimer=null;},1700);}\n"
         "function showLoading(on){loading.hidden=!on;}\n"
-        "function streamReady(){return desired&&!stream.hidden&&stream.complete&&stream.naturalWidth>0;}\n"
+        "function setThermalTempText(){if(!thermalTemp)return;thermalTemp.textContent=(thermalTempC===null||!isFinite(thermalTempC))?'Device temperature unavailable':'Device temperature: '+thermalTempC.toFixed(1)+'\\u00b0C';}\n"
+        "function renderThermalOverlay(cooled){if(!thermalOverlay)return;thermalCard.classList.toggle('cooled',!!cooled);thermalTitle.textContent=cooled?'Camera Has Cooled Down':'Camera Needs to Cool Down';thermalDesc.textContent=cooled?'The device is back to a safe temperature. You can use the camera again.':'The device is too hot. The camera has been turned off to protect it. Wait for it to cool down before using the camera again.';thermalResume.hidden=!cooled;thermalOverlay.hidden=false;}\n"
+        "function applyThermalState(overheated,temp){thermalTempC=(temp===null||typeof temp==='undefined'||!isFinite(Number(temp)))?null:Number(temp);if(thermalOverheated&&!overheated){thermalOverheated=false;renderThermalOverlay(true);setThermalTempText();try{thermalResume.focus({preventScroll:true});}catch(e){}return;}if(!thermalOverheated&&overheated){thermalOverheated=true;if(rec)stopRecording();if(picker.open)picker.close();desired=false;reconfiguring=false;clearTimers();stream.hidden=true;stream.removeAttribute('src');showLoading(false);setToggle(false);setStatus('Too hot','bad');updateButtons();cameraApp.inert=true;renderThermalOverlay(false);setThermalTempText();return;}setThermalTempText();}\n"
+        "function refreshThermalStatus(){return fetch('/camera/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(!d)return null;applyThermalState(!!d.overheated,d.temperature_c);return d;}).catch(function(){return null;});}\n"
+        "function streamReady(){return desired&&!thermalOverheated&&!stream.hidden&&stream.complete&&stream.naturalWidth>0;}\n"
         "function setActive(btn,on){if(!btn)return;btn.classList.toggle('active',on);btn.setAttribute('aria-pressed',on?'true':'false');}\n"
         "var webhookEnabled=null,orientationPending=false,orientationSaving=false;\n"
         "function syncOrientation(){\n"
@@ -1726,11 +1863,11 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "function stopRecording(){if(!rec)return;clearRecTimers();var active=rec;rec=null;cameraApp.classList.remove('recording');try{if(active.state!=='inactive')active.stop();}catch(e){}updateButtons();}\n"
         "function startRecording(){if(!REC_SUPPORTED||!streamReady()||rec)return;recCanvas=makeCanvas(640);recCtx=recCanvas.getContext('2d');drawCamera(recCtx);var targetFps=Math.min(15,Math.max(5,Number(fps.value)||15));recInterval=1000/targetFps;recLastDraw=0;try{recStream=recCanvas.captureStream(targetFps);}catch(e){recCanvas=null;recCtx=null;return;}recChunks=[];var mime=pickMime(),actualMime=mime||'video/webm';try{rec=new MediaRecorder(recStream,mime?{mimeType:mime}:undefined);actualMime=rec.mimeType||actualMime;}catch(e){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;recCanvas=null;recCtx=null;return;}rec.ondataavailable=function(e){if(e.data&&e.data.size)recChunks.push(e.data);};rec.onerror=function(){showNotice('Recording failed',false);};rec.onstop=function(){clearRecTimers();if(recStream){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;}var blob=new Blob(recChunks,{type:actualMime});var ext=actualMime.indexOf('mp4')>=0?'mp4':'webm';recChunks=[];rec=null;cameraApp.classList.remove('recording');recCanvas=null;recCtx=null;if(blob.size>0){var fname='ghostesp_'+stamp()+'.'+ext;showNotice('Saving video...',true);setTimeout(function(){try{downloadBlob(blob,fname);}catch(_e){showNotice('Video download failed',false);}},120);}else{showNotice('Recording empty',false);}if(desired)setStatus('Streaming','good');updateButtons();};try{rec.start();}catch(e){rec=null;if(recStream){recStream.getTracks().forEach(function(t){try{t.stop();}catch(_e){}});recStream=null;}recCanvas=null;recCtx=null;updateButtons();return;}recStart=Date.now();cameraApp.classList.add('recording');setStatus('REC 00:00','bad');updateButtons();function draw(ts){if(!rec)return;if(!ts||ts-recLastDraw>=recInterval-1){if(!stream.hidden&&stream.naturalWidth>0){try{drawCamera(recCtx);}catch(_e){}}recLastDraw=ts||Date.now();}recRaf=requestAnimationFrame(draw);}recRaf=requestAnimationFrame(draw);recTimer=setInterval(function(){if(!rec)return;var s=Math.floor((Date.now()-recStart)/1000),mm=String(Math.floor(s/60)).padStart(2,'0'),ss=String(s%60).padStart(2,'0');setStatus('REC '+mm+':'+ss,'bad');},250);}\n"
         "function setToggle(running){toggle.textContent=running?'Stop Stream':'Start Stream';toggle.className=running?'pill-btn danger':'pill-btn primary';toggle.setAttribute('aria-label',running?'Stop stream':'Start stream');}\n"
-        "function loadStream(){if(!desired||(document.hidden&&!rec))return;if(retryTimer){clearTimeout(retryTimer);retryTimer=null;}if(reloadTimer){clearTimeout(reloadTimer);reloadTimer=null;}stream.hidden=true;updateButtons();showLoading(true);stream.src='/camera/stream?t='+Date.now();}\n"
+        "function loadStream(){if(!desired||thermalOverheated||(document.hidden&&!rec))return;if(retryTimer){clearTimeout(retryTimer);retryTimer=null;}if(reloadTimer){clearTimeout(reloadTimer);reloadTimer=null;}stream.hidden=true;updateButtons();showLoading(true);stream.src='/camera/stream?t='+Date.now();}\n"
         "function reloadStreamSoon(delay){if(!desired)return;if(reloadTimer){clearTimeout(reloadTimer);reloadTimer=null;}setStatus('Applying','warn');showLoading(true);stream.hidden=true;updateButtons();reloadTimer=setTimeout(function(){reloadTimer=null;if(desired)loadStream();},delay);}\n"
         "function waitResolutionApplied(name,tries){if(!desired||(document.hidden&&!rec)){reconfiguring=false;return;}fetch('/camera/status',{cache:'no-store'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(!desired||(document.hidden&&!rec)){reconfiguring=false;return;}if(d&&d.applied_resolution===name){reconfiguring=false;reloadStreamSoon(80);return;}if(d&&d.running&&!d.client&&d.resolution===name){reconfiguring=false;loadStream();return;}if(tries>0){setTimeout(function(){waitResolutionApplied(name,tries-1);},150);}else{reconfiguring=false;showNotice('Resolution failed',false);loadHardwareState();reloadStreamSoon(200);}}).catch(function(){if(tries>0){setTimeout(function(){waitResolutionApplied(name,tries-1);},150);}else{reconfiguring=false;showNotice('Resolution failed',false);reloadStreamSoon(300);}});}\n"
         "function scheduleStart(){if(!desired)return;if(startTimer)clearTimeout(startTimer);startTimer=setTimeout(function(){startTimer=null;if(desired)loadStream();},START_DELAY);}\n"
-        "function start(){if(desired)return;if(motionRunning){motionRunning=false;if(motionEnable)setActive(motionEnable,false);if(motionState)motionState.textContent='Off';setMotionInfo('Motion monitoring is off.');}desired=true;clearTimers();setToggle(true);setStatus('Starting','warn');showLoading(true);stream.hidden=true;updateButtons();cmd('camerastream start').then(scheduleStart,function(){if(desired)setStatus('Unavailable','bad');scheduleStart();});}\n"
+        "function start(){if(desired||thermalOverheated)return;if(motionRunning){motionRunning=false;if(motionEnable)setActive(motionEnable,false);if(motionState)motionState.textContent='Off';setMotionInfo('Motion monitoring is off.');}desired=true;clearTimers();setToggle(true);setStatus('Starting','warn');showLoading(true);stream.hidden=true;updateButtons();cmd('camerastream start').then(scheduleStart,function(){if(desired)setStatus('Unavailable','bad');scheduleStart();});}\n"
         "function stop(){if(!desired)return;if(rec)stopRecording();desired=false;reconfiguring=false;clearTimers();stream.hidden=true;stream.removeAttribute('src');showLoading(false);setStatus('Stopped','');setToggle(false);updateButtons();cmd('camerastream stop').catch(function(){});}\n"
         "function applySetting(command){return cmd(command).catch(function(){showNotice('Setting failed',false);});}\n"
         "stream.addEventListener('load',function(){if(!desired||(document.hidden&&!rec))return;retryTimer=null;reloadTimer=null;reconfiguring=false;stream.hidden=false;showLoading(false);if(!rec)setStatus('Streaming','good');updateButtons();loadHardwareState();});\n"
@@ -1770,10 +1907,19 @@ esp_err_t camera_stream_page_handler(httpd_req_t *req) {
         "function pauseHiddenPreview(){if(!desired||rec)return;clearTimers();reconfiguring=false;stream.hidden=true;stream.removeAttribute('src');updateButtons();}\n"
         "document.addEventListener('visibilitychange',function(){if(document.hidden)pauseHiddenPreview();else if(desired&&stream.hidden)loadStream();});\n"
         "window.addEventListener('pagehide',pauseHiddenPreview);\n"
+        "thermalResume.addEventListener('click',function(){if(thermalOverheated)return;thermalOverlay.hidden=true;cameraApp.inert=false;start();});\n"
         "if(!REC_SUPPORTED){modeVideoBtn.hidden=true;}\n"
         "setMode('photo');\n"
-        "loadHardwareState();\n"
-        "loadMotionState().then(function(m){if(m&&m.running){setStatus('Motion active','warn');setToggle(false);showLoading(false);updateButtons();}else{start();}});\n"
+        "refreshThermalStatus().then(function(){\n"
+        "  loadHardwareState();\n"
+        "  loadMotionState().then(function(m){\n"
+        "    if(thermalOverheated)return;\n"
+        "    if(m&&m.running){setStatus('Motion active','warn');setToggle(false);showLoading(false);updateButtons();}\n"
+        "    else{start();}\n"
+        "  });\n"
+        "});\n"
+        "if(thermalTimer)clearInterval(thermalTimer);\n"
+        "thermalTimer=setInterval(refreshThermalStatus,1000);\n"
         "})();\n"
         "</script></body></html>";
     httpd_resp_set_type(req, "text/html");
@@ -1805,7 +1951,7 @@ static void camera_stream_task(void *arg) {
 
     int frames = 0;
     esp_err_t send_err = ESP_OK;
-    while (stream_running) {
+    while (stream_running && !s_thermal_shutdown) {
         if (!camera_lock()) break;
         int cfg = camera_stream_apply_pending_config();
         xSemaphoreGive(s_camera_mutex);
@@ -1871,6 +2017,12 @@ static void camera_stream_task(void *arg) {
 
 esp_err_t camera_stream_http_handler(httpd_req_t *req) {
     if (!ap_manager_webui_request_allowed(req)) return ESP_OK;
+    if (s_thermal_shutdown) {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_set_type(req, "text/plain");
+        httpd_resp_sendstr(req, "Camera disabled: device temperature too high. Wait for it to cool down.");
+        return ESP_OK;
+    }
     if (!stream_running) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_set_type(req, "text/plain");

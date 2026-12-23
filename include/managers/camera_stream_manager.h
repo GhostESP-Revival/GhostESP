@@ -32,6 +32,8 @@ void camera_stream_set_fps(int fps);
 void camera_stream_set_vflip(bool enabled);
 void camera_stream_set_hmirror(bool enabled);
 CameraStreamState camera_stream_get_state(void);
+bool camera_stream_get_temperature_c(float *out_celsius);
+bool camera_stream_is_thermal_shutdown(void);
 esp_err_t camera_stream_page_handler(httpd_req_t *req);
 #define CAMERA_MDNS_SERVICE "_ghostcam"
 void camera_stream_instance_name(char *name, size_t size);
