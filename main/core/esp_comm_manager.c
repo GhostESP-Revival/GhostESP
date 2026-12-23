@@ -1466,6 +1466,24 @@ void esp_comm_manager_init(gpio_num_t tx_pin, gpio_num_t rx_pin, uint32_t baud_r
             resolved_tx = GPIO_NUM_6;
             resolved_rx = GPIO_NUM_5;
         }
+    } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR") == 0) {
+        /* Sputnik SCR display/UI C5: UART1 TX IO6 -> peer RX IO2,
+         * RX IO7 <- peer TX IO3. */
+        desired_uart = UART_NUM_1;
+        if ((int)tx_pin == (int)DEFAULT_TX_PIN && (int)rx_pin == (int)DEFAULT_RX_PIN) {
+            resolved_tx = GPIO_NUM_6;
+            resolved_rx = GPIO_NUM_7;
+        }
+        resolved_baud = COMM_DEFAULT_BAUD;
+    } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Sputnik_SCR_Peer") == 0) {
+        /* Sputnik SCR companion C5: UART1 TX IO2 -> display RX IO7,
+         * RX IO3 <- display TX IO6. */
+        desired_uart = UART_NUM_1;
+        if ((int)tx_pin == (int)DEFAULT_TX_PIN && (int)rx_pin == (int)DEFAULT_RX_PIN) {
+            resolved_tx = GPIO_NUM_2;
+            resolved_rx = GPIO_NUM_3;
+        }
+        resolved_baud = COMM_DEFAULT_BAUD;
     } else {
         desired_uart = UART_NUM_1;
     }
