@@ -1,5 +1,6 @@
 dependencies:
   espressif/cjson: ^1.7.19~1
+  joltwallet/littlefs: ^1.14.8
   espressif/esp_lcd_axs15231b:
     version: ==1.0.0
     # The tracked copy uses rgb_ele_order and supports ESP-IDF 6.1.
