@@ -185,7 +185,7 @@ void handle_sd_cmd(int argc, char **argv) {
             glog("SD:STATUS:capacity_mb=%llu\n", (unsigned long long)cap_mb);
         }
         uint64_t total = 0, free_bytes = 0;
-        if (esp_vfs_fat_info("/mnt", &total, &free_bytes) == ESP_OK && total > 0) {
+        if (sd_card_get_storage_info(&total, &free_bytes) == ESP_OK && total > 0) {
             glog("SD:STATUS:total=%llu\n", (unsigned long long)total);
             glog("SD:STATUS:free=%llu\n", (unsigned long long)free_bytes);
             glog("SD:STATUS:total_mb=%llu\n", (unsigned long long)(total / (1024 * 1024)));
