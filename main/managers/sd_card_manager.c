@@ -2521,6 +2521,27 @@ bool sd_card_is_virtual_storage() {
 #endif
 }
 
+bool sd_card_is_littlefs(void) {
+  return s_littlefs_mounted;
+}
+
+esp_err_t sd_card_get_storage_info(uint64_t *total_bytes, uint64_t *free_bytes) {
+  if (!total_bytes || !free_bytes) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  if (s_littlefs_mounted) {
+    size_t total = 0, used = 0;
+    esp_err_t ret = esp_littlefs_info("storage", &total, &used);
+    if (ret != ESP_OK) {
+      return ret;
+    }
+    *total_bytes = (uint64_t)total;
+    *free_bytes = (total >= used) ? (uint64_t)(total - used) : 0;
+    return ESP_OK;
+  }
+  return esp_vfs_fat_info(SD_MOUNT_POINT, total_bytes, free_bytes);
+}
+
 int get_evil_portal_list(char portal_names[MAX_PORTALS][MAX_PORTAL_NAME]) {
     sd_card_auto_jit_guard_t guard;
     if (!sd_card_auto_jit_begin(&guard)) {

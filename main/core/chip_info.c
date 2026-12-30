@@ -135,8 +135,8 @@ int chip_info_collect_device_info(chip_info_line_t *out, int max) {
         features_to_string(out[n].value, sizeof(out[n].value), chip_info.features);
         n++;
     }
-    EMIT("Free Heap",   "%lu bytes", (unsigned long)esp_get_free_heap_size());
-    EMIT("Min Heap",    "%lu bytes", (unsigned long)esp_get_minimum_free_heap_size());
+    EMIT("Free Heap",     "%lu bytes", (unsigned long)esp_get_free_heap_size());
+    EMIT("Min Free Heap", "%lu bytes", (unsigned long)esp_get_minimum_free_heap_size());
     EMIT("IDF Version", "%s", esp_get_idf_version());
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
     if (n < max) {
@@ -298,7 +298,7 @@ int chip_info_collect_cards(chip_info_card_t *out, int max) {
         snprintf(value, sizeof(value), "%lu bytes", (unsigned long)esp_get_free_heap_size());
         append_kv_line(out[n].body, sizeof(out[n].body), "Free Heap", value);
         snprintf(value, sizeof(value), "%lu bytes", (unsigned long)esp_get_minimum_free_heap_size());
-        append_kv_line(out[n].body, sizeof(out[n].body), "Min Heap", value);
+        append_kv_line(out[n].body, sizeof(out[n].body), "Min Free Heap", value);
         n++;
     }
 

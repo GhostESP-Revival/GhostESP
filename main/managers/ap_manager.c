@@ -122,6 +122,17 @@ static bool is_safe_mnt_path(const char *path, bool allow_root) {
     return true;
 }
 
+static void normalize_sd_path(char *path, size_t path_size) {
+    if (!path || path_size == 0) return;
+    size_t len = strlen(path);
+    while (len > 1 && path[len - 1] == '/') {
+        path[--len] = '\0';
+    }
+    if (sd_card_is_littlefs() && strcmp(path, SD_MOUNT_POINT) == 0) {
+        snprintf(path, path_size, "%s", SD_GHOSTESP_ROOT);
+    }
+}
+
 static bool is_safe_upload_filename(const char *name) {
     if (!name || name[0] == '\0' || strlen(name) >= 128) return false;
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return false;
@@ -449,6 +460,9 @@ static bool settings_ap_enabled_key_exists(void) {
 
 static esp_err_t scan_directory_non_recursive(const char *base_path, cJSON *json_array, bool *truncated) {
     DIR *dir = opendir(base_path);
+    if (!dir && sd_card_is_littlefs() && strcmp(base_path, SD_GHOSTESP_ROOT) == 0) {
+        dir = opendir(SD_GHOSTESP_ROOT "/");
+    }
     if (!dir) {
         ESP_LOGE(TAG, "Failed to open directory: %s", base_path);
         return ESP_FAIL;
@@ -532,27 +546,31 @@ static esp_err_t api_sd_card_get_handler(httpd_req_t *req) {
         }
     }
 
-    ESP_LOGI(TAG, "Scanning SD path: %s", path_param);
-
     if (!api_sd_card_begin(req, &display_was_suspended, &jit_started)) {
         return ESP_FAIL;
     }
 
-    struct stat st;
-    if (stat(path_param, &st) != 0) {
-        ESP_LOGE(TAG, "Path not accessible: %s", path_param);
-        httpd_resp_set_status(req, "404 Not Found");
-        httpd_resp_set_type(req, "application/json");
-        httpd_resp_sendstr(req, "{\"error\": \"Path not found.\"}");
-        goto cleanup;
-    }
+    normalize_sd_path(path_param, sizeof(path_param));
+    ESP_LOGI(TAG, "Scanning SD path: %s", path_param);
 
-    if (!S_ISDIR(st.st_mode)) {
-        ESP_LOGE(TAG, "Path is not a directory: %s", path_param);
-        httpd_resp_set_status(req, "400 Bad Request");
-        httpd_resp_set_type(req, "application/json");
-        httpd_resp_sendstr(req, "{\"error\": \"Path is not a directory.\"}");
-        goto cleanup;
+    bool is_littlefs_root = sd_card_is_littlefs() && strcmp(path_param, SD_GHOSTESP_ROOT) == 0;
+    if (!is_littlefs_root) {
+        struct stat st;
+        if (stat(path_param, &st) != 0) {
+            ESP_LOGE(TAG, "Path not accessible: %s", path_param);
+            httpd_resp_set_status(req, "404 Not Found");
+            httpd_resp_set_type(req, "application/json");
+            httpd_resp_sendstr(req, "{\"error\": \"Path not found.\"}");
+            goto cleanup;
+        }
+
+        if (!S_ISDIR(st.st_mode)) {
+            ESP_LOGE(TAG, "Path is not a directory: %s", path_param);
+            httpd_resp_set_status(req, "400 Bad Request");
+            httpd_resp_set_type(req, "application/json");
+            httpd_resp_sendstr(req, "{\"error\": \"Path is not a directory.\"}");
+            goto cleanup;
+        }
     }
 
     response_json = cJSON_CreateObject();
@@ -565,7 +583,7 @@ static esp_err_t api_sd_card_get_handler(httpd_req_t *req) {
     cJSON_AddStringToObject(response_json, "path", path_param);
 
     uint64_t total_bytes = 0, free_bytes = 0;
-    esp_err_t ret = esp_vfs_fat_info("/mnt", &total_bytes, &free_bytes);
+    esp_err_t ret = sd_card_get_storage_info(&total_bytes, &free_bytes);
 
     if (ret == ESP_OK) {
         cJSON *storage_info = cJSON_CreateObject();
@@ -574,7 +592,7 @@ static esp_err_t api_sd_card_get_handler(httpd_req_t *req) {
         cJSON_AddNumberToObject(storage_info, "free", free_bytes);
         cJSON_AddItemToObject(response_json, "storage", storage_info);
     } else {
-        ESP_LOGW(TAG, "Could not get FATFS info (%s)", esp_err_to_name(ret));
+        ESP_LOGW(TAG, "Could not get storage info (%s)", esp_err_to_name(ret));
     }
 
     files_array = cJSON_CreateArray();
@@ -748,46 +766,38 @@ esp_err_t get_query_param(httpd_req_t *req, const char *key, char *value, size_t
 
 esp_err_t api_sd_card_delete_file_handler(httpd_req_t *req) {
     WEBUI_GUARD_OR_RETURN(req);
-    char filepath[256 + 1];
+    char filepath[MAX_PATH_LENGTH] = {0};
     bool display_was_suspended = false;
     bool jit_started = false;
 
-    size_t query_len = httpd_req_get_url_query_len(req) + 1;
-    if (query_len > 1) {
-        char query[query_len];
-        httpd_req_get_url_query_str(req, query, query_len);
+    if (get_query_param(req, "path", filepath, sizeof(filepath)) == ESP_OK) {
+        if (!is_safe_mnt_path(filepath, false) ||
+            (sd_card_is_littlefs() && strcmp(filepath, SD_GHOSTESP_ROOT) == 0)) {
+            ESP_LOGE(TAG, "Path traversal rejected in delete: %s", filepath);
+            httpd_resp_set_status(req, "403 Forbidden");
+            httpd_resp_send(req, "Access denied: path must be under /mnt", HTTPD_RESP_USE_STRLEN);
+            return ESP_FAIL;
+        }
 
-        char path[256];
-        if (httpd_query_key_value(query, "path", path, sizeof(path)) == ESP_OK) {
-            snprintf(filepath, sizeof(filepath), "%s", path);
+        ESP_LOGI(TAG, "Deleting file: %s", filepath);
 
-            if (!is_safe_mnt_path(filepath, false)) {
-                ESP_LOGE(TAG, "Path traversal rejected in delete: %s", filepath);
-                httpd_resp_set_status(req, "403 Forbidden");
-                httpd_resp_send(req, "Access denied: path must be under /mnt", HTTPD_RESP_USE_STRLEN);
-                return ESP_FAIL;
-            }
+        if (!api_sd_card_begin(req, &display_was_suspended, &jit_started)) {
+            return ESP_FAIL;
+        }
 
-            ESP_LOGI(TAG, "Deleting file: %s", filepath);
-
-            if (!api_sd_card_begin(req, &display_was_suspended, &jit_started)) {
-                return ESP_FAIL;
-            }
-
-            int res = unlink(filepath);
-            if (res == 0) {
-                ESP_LOGI(TAG, "File deleted successfully");
-                httpd_resp_set_status(req, "200 OK");
-                httpd_resp_send(req, "File deleted successfully", HTTPD_RESP_USE_STRLEN);
-                api_sd_card_end(jit_started, display_was_suspended);
-                return ESP_OK;
-            } else {
-                ESP_LOGE(TAG, "Failed to delete file: %s, errno: %d", filepath, errno);
-                httpd_resp_set_status(req, "500 Internal Server Error");
-                httpd_resp_send(req, "Failed to delete the file", HTTPD_RESP_USE_STRLEN);
-                api_sd_card_end(jit_started, display_was_suspended);
-                return ESP_FAIL;
-            }
+        int res = unlink(filepath);
+        if (res == 0) {
+            ESP_LOGI(TAG, "File deleted successfully");
+            httpd_resp_set_status(req, "200 OK");
+            httpd_resp_send(req, "File deleted successfully", HTTPD_RESP_USE_STRLEN);
+            api_sd_card_end(jit_started, display_was_suspended);
+            return ESP_OK;
+        } else {
+            ESP_LOGE(TAG, "Failed to delete file: %s, errno: %d", filepath, errno);
+            httpd_resp_set_status(req, "500 Internal Server Error");
+            httpd_resp_send(req, "Failed to delete the file", HTTPD_RESP_USE_STRLEN);
+            api_sd_card_end(jit_started, display_was_suspended);
+            return ESP_FAIL;
         }
     }
 
@@ -833,11 +843,13 @@ static esp_err_t api_sd_card_upload_handler(httpd_req_t *req) {
         httpd_resp_sendstr(req, "{\"error\": \"Upload too large or empty.\"}");
         return ESP_FAIL;
     }
-    ESP_LOGI(TAG, "Upload path: %s", path_param);
 
     if (!api_sd_card_begin(req, &display_was_suspended, &jit_started)) {
         return ESP_FAIL;
     }
+
+    normalize_sd_path(path_param, sizeof(path_param));
+    ESP_LOGI(TAG, "Upload path: %s", path_param);
 
     // Buffer for receiving data
     buf = malloc(AP_MANAGER_BUFFER_SIZE + 1);
