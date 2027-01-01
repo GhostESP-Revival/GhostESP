@@ -2078,6 +2078,10 @@ static esp_err_t api_esp_comm_status_handler(httpd_req_t *req) {
         case COMM_STATE_ERROR: state_str = "error"; break;
         default: state_str = "unknown"; break;
     }
+    // Evil Crow never starts GhostLink (its pins are the flash), so that is not an error.
+    if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "evilcrow") == 0) {
+        state_str = "disabled";
+    }
 
     cJSON_AddStringToObject(root, "state", state_str);
     cJSON_AddBoolToObject(root, "connected", esp_comm_manager_is_connected());

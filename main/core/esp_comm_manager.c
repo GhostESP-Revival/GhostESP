@@ -1400,8 +1400,11 @@ void esp_comm_manager_init(gpio_num_t tx_pin, gpio_num_t rx_pin, uint32_t baud_r
     }
 
 #ifdef CONFIG_BUILD_CONFIG_TEMPLATE
+    /* Evil Crow (ESP32-PICO-D4): the default pins 17/16 are wired to the in-package
+     * flash, and driving them breaks flash access until the board is power cycled. */
     if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "Pancake") == 0 ||
-        strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "MarauderV8") == 0) {
+        strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "MarauderV8") == 0 ||
+        strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "evilcrow") == 0) {
         printf("ESP Comm Manager disabled on %s\n", CONFIG_BUILD_CONFIG_TEMPLATE);
         return;
     }

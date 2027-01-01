@@ -8,6 +8,7 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 
 ### Added
 
+- Added Evil Crow RF V2 board support (headless, one CC1101 and nRF24)
 - Added Freenove FNK0104B board support - @chinderdelis (#454)
 - Added Hosyond E32R35T 3.5-inch ST7796U/XPT2046 board support - @Entropypiewholes (#415)
 - Added Banshee Lite support - @Billi-Green (#408)
