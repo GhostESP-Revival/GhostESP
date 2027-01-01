@@ -1267,7 +1267,8 @@ static void subghz_scan_task(void *arg) {
 
     s_edge_queue = xQueueCreate(SUBGHZ_EDGE_QUEUE_LEN, sizeof(subghz_edge_t));
     s_decoder_task_running = true;
-    xTaskCreatePinnedToCore(subghz_decoder_task, "subghz_dec", 5120, NULL, 15, &s_decoder_task, 1);
+    xTaskCreatePinnedToCore(subghz_decoder_task, "subghz_dec", 5120, NULL, 15, &s_decoder_task,
+                            CONFIG_FREERTOS_NUMBER_OF_CORES - 1); // core 1 does not exist on single-core builds
 
     if (subghz_hw_start() != ESP_OK) {
         if (s_stream_to_peer && esp_comm_manager_is_connected()) {

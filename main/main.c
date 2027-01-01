@@ -54,6 +54,7 @@
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
+#include "driver/spi_master.h"
 #include "driver/uart.h"
 #include "esp_heap_caps.h"
 #include "managers/usb_keyboard_manager.h"
@@ -726,6 +727,26 @@ static void deferred_sd_init_task(void *arg) {
 }
 
 void app_main(void) {
+#if defined(CONFIG_IDF_TARGET_ESP32) && defined(CONFIG_HAS_SUBGHZ)
+    if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "evilcrow") == 0) {
+        /* Keep the unused second CC1101 deselected so it stays off the shared MISO line. */
+        gpio_reset_pin(GPIO_NUM_27);
+        gpio_set_level(GPIO_NUM_27, 1);
+        gpio_set_direction(GPIO_NUM_27, GPIO_MODE_OUTPUT);
+
+        /* Claim the radio SPI bus for good. The radio drivers reuse it and never free it,
+         * because freeing SPI2 breaks SD card reads on SPI3 until the next reboot. */
+        const spi_bus_config_t radio_bus = {
+            .mosi_io_num = CONFIG_SUBGHZ_SPI_MOSI_PIN,
+            .miso_io_num = CONFIG_SUBGHZ_SPI_MISO_PIN,
+            .sclk_io_num = CONFIG_SUBGHZ_SPI_SCK_PIN,
+            .quadwp_io_num = -1,
+            .quadhd_io_num = -1,
+            .max_transfer_sz = 32,
+        };
+        ESP_ERROR_CHECK(spi_bus_initialize(SPI2_HOST, &radio_bus, SPI_DMA_CH_AUTO));
+    }
+#endif
 #if defined(CONFIG_IDF_TARGET_ESP32) && defined(CONFIG_BT_ENABLED)
     /* BLE is only used on demand, but the Classic BT controller's ~15KB DRAM
      * is otherwise held until the first ble_init(). Nothing uses Classic BT
