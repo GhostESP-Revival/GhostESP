@@ -1041,6 +1041,12 @@ void app_main(void) {
                    strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "MarauderV8") == 0) {
             comm_tx = UART_PIN_NO_CHANGE;
             comm_rx = UART_PIN_NO_CHANGE;
+        } else if (strcmp(CONFIG_BUILD_CONFIG_TEMPLATE, "SuperMini_OLED") == 0 &&
+                   comm_tx == 6 && comm_rx == 7) {
+            /* GPIO6 is the display clock on this board, and GPIO20/21 carry
+             * the UART0 console. */
+            comm_tx = 0;
+            comm_rx = 1;
         }
 #endif
 #ifdef CONFIG_WAVESHARE_C5_35_LCD
