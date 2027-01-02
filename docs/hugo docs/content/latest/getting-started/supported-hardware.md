@@ -70,6 +70,7 @@ GhostESP runs on a variety of ESP32 boards with varying feature support. This co
       <tr><th scope="row">CrowPanel Advance 2.4″</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
       <tr><th scope="row">CrowPanel Advance 2.8″</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
       <tr><th scope="row">Freenove FNK0104B</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>Manual</td><td>✓</td><td>✗</td></tr>
+      <tr><th scope="row">Arduino Nesso N1</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✗</td><td>Manual</td><td>✗</td><td>✓</td></tr>
       <tr><th scope="row">CrowPanel Advance 3.5″</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✗</td></tr>
       <tr><th scope="row">CrowPanel Advance 4.3″</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td></tr>
       <tr><th scope="row">CrowPanel Advance 5″</th><td>✓</td><td>✗</td><td>✓</td><td>✗</td><td>✗</td><td>✗</td><td>✗</td><td>✓</td><td>✓</td><td>✓</td><td>✓</td><td>✗</td></tr>
@@ -129,6 +130,7 @@ GhostESP runs on a variety of ESP32 boards with varying feature support. This co
 - **USB keyboard host mode** (`usbkbd`) is **ESP32-S3 only**.
 - **Local BadUSB** (`CONFIG_HAS_BADUSB`) is built for Cardputer, Cardputer ADV, CrowPanel 1.28″ Rotary, T-Dongle-S3, TEmbed C1101, and Banshee S3. **VSENSE host detection** is **Banshee S3 only**; Banshee C5 is a remote-HID build without local BadUSB.
 - **Chameleon NFC** (`CONFIG_NFC_CHAMELEON`) is on by default for builds with BLE unless a profile explicitly disables it.
+- **Arduino Nesso N1** has a 240×135 ST7789 display with FT6336 touch, no SD card slot, and SX1262 LoRa; set the region before first use.
 
 ## Camera Support
 
@@ -152,6 +154,7 @@ The following table lists the vendor-specific boards supported by GhostESP with 
 | Elecrow CrowPanel Advance 2.4″ | ESP32-S3 | `CrowPanel_Advance_24.zip` | |
 | Elecrow CrowPanel Advance 2.8″ | ESP32-S3 | `CrowPanel_Advance_28.zip` | |
 | Freenove FNK0104B | ESP32-S3 | `Freenove_FNK0104B.zip` | |
+| Arduino Nesso N1 | ESP32-C6 | `Arduino_Nesso_N1.zip` | |
 | Elecrow CrowPanel Advance 3.5″ | ESP32-S3 | `CrowPanel_Advance_35.zip` | |
 | Elecrow CrowPanel Advance 4.3″ | ESP32-S3 | `CrowPanel_Advance_43.zip` | |
 | Elecrow CrowPanel Advance 5″ | ESP32-S3 | `CrowPanel_Advance_5.zip` | |
