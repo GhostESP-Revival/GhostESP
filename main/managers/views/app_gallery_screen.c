@@ -1700,6 +1700,11 @@ static void apps_menu_go_back(void) {
 
 static void navigate_apps_vertical(int direction) {
     if (direction == 0) return;
+#ifdef CONFIG_M5STACK_STICKS3
+    /* No Left/Right keys: step through every app, whatever the layout. */
+    select_app_item(selected_app_index + (direction > 0 ? 1 : -1), direction < 0);
+    return;
+#endif
 
     if (apps_layout == MAIN_MENU_LAYOUT_LAUNCHER || apps_layout == MAIN_MENU_LAYOUT_COMPACT) {
         if (apps_grid_cols <= 0 || num_apps <= 0) return;
@@ -1796,6 +1801,13 @@ static void handle_app_item_selection(int item_index) {
  * @brief Handles hardware button presses for app navigation
  */
 static void handle_apps_button_press(int button) {
+#ifdef CONFIG_M5STACK_STICKS3
+    /* Two keys only: Down/Up step through the items in every layout. */
+    if (button == 2 || button == 4) {
+        navigate_apps_vertical(button == 4 ? 1 : -1);
+        return;
+    }
+#endif
     if (apps_layout == MAIN_MENU_LAYOUT_LAUNCHER || apps_layout == MAIN_MENU_LAYOUT_COMPACT) {
         if (button == 2) {
             navigate_apps_vertical(-1);
@@ -2063,7 +2075,7 @@ void apps_menu_event_handler(InputEvent *event) {
                 select_app_item(apps_encoder_target(-1), false);
             }
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
     } else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
         ESP_LOGI(TAG, "IO6 exit button pressed, returning to main menu");
         apps_menu_go_back();

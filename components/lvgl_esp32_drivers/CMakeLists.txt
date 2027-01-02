@@ -68,6 +68,10 @@ if(CONFIG_ARDUINO_NESSO_N1)
     list(APPEND SOURCES "lvgl_tft/nesso_n1.c")
 endif()
 
+if(CONFIG_M5STACK_STICKS3)
+    list(APPEND SOURCES "lvgl_tft/sticks3.c")
+endif()
+
 if(CONFIG_WAVESHARE_C5_35_LCD)
     list(APPEND SOURCES "lvgl_tft/ws_c5_exio.c")
 endif()

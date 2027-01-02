@@ -16,11 +16,13 @@
 #include <string.h>
 #include <ctype.h>
 
-#if defined(CONFIG_IS_ATOMS3R) && !defined(CONFIG_USE_JOYSTICK)
+#if (defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)) && !defined(CONFIG_USE_JOYSTICK)
 // AtomS3R's single button drives the encoder-style keyboard (a horizontal glyph
 // strip), which fits the 128px display far better than the full key matrix.
 // The button's tap scheme maps onto encoder actions in the input handler:
 // tap = next glyph, double tap = previous, hold = type, triple tap = close.
+// The StickS3 sends the same events from its two keys: KEY2 press = next,
+// KEY1 hold = previous, KEY1 press = type, KEY2 hold = close.
 // This define is local to this translation unit (it is set after all includes),
 // so it only reroutes this file's gating, not the rest of the firmware.
 #define CONFIG_USE_ENCODER 1
@@ -1448,7 +1450,7 @@ static void handle_hardware_button_press_keyboard(InputEvent *event) {
         encoder_apply(event->data.encoder.direction, event->data.encoder.button);
         return;
     }
-#ifdef CONFIG_IS_ATOMS3R
+#if defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
     // AtomS3R single button -> encoder actions. The button state machine emits
     // joystick events: single tap = Down(4), double tap = Up(2), hold = Select(1).
     // Triple tap arrives separately as INPUT_TYPE_EXIT_BUTTON (handled below).
@@ -1793,7 +1795,7 @@ static void handle_hardware_button_press_keyboard(InputEvent *event) {
         } else if (c >= ' ' && c <= '~') {
             add_char_to_buffer_raw(c);
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
     } else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
         ESP_LOGI(TAG, "IO6 exit button pressed, returning to previous view");
         display_manager_go_back();

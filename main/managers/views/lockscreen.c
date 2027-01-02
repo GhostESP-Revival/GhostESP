@@ -166,6 +166,15 @@ static int s_slide_knob_at_press = 0; // knob offset when the drag began
 #define LS_SLIDE_EDGE_PAD 8
 #endif
 
+/* Lift the PIN prompt and dots away from the bottom edge of the 135 px panel. */
+#ifdef CONFIG_M5STACK_STICKS3
+#define PIN_TEXT_LIFT 4
+#define PIN_DOTS_LIFT 3
+#else
+#define PIN_TEXT_LIFT 0
+#define PIN_DOTS_LIFT 0
+#endif
+
 static void lockscreen_show_favorites(void);
 static void lockscreen_hide_favorites(void);
 static void lockscreen_fav_set_selected(int idx);
@@ -1382,7 +1391,7 @@ static void lockscreen_create_fav_pill(void) {
         lv_obj_set_ext_click_area(s_fav_hint, LS_FAV_TOUCH_PAD);
     } else {
         if (!s_content || !lv_obj_is_valid(s_content)) return;
-#if defined(CONFIG_USE_CARDPUTER) || defined(CONFIG_USE_CARDPUTER_ADV)
+#if defined(CONFIG_USE_CARDPUTER) || defined(CONFIG_USE_CARDPUTER_ADV) || defined(CONFIG_M5STACK_STICKS3)
         bool cardputer_no_pill = s_landscape_layout;
 #else
         bool cardputer_no_pill = false;
@@ -1450,7 +1459,13 @@ static void lockscreen_create_fav_pill(void) {
         // "Enter PIN" prompt. On Cardputer the pill above is suppressed, so
         // this is the sole affordance and lives just below the PIN dots
         // inside the left column, not at the screen bottom.
-        if (s_landscape_layout && !s_fav_hint) {
+#ifdef CONFIG_M5STACK_STICKS3
+        /* No room on the 135 px panel: the hint would cover the PIN dots. */
+        const bool show_pin_hint = false;
+#else
+        const bool show_pin_hint = true;
+#endif
+        if (show_pin_hint && s_landscape_layout && !s_fav_hint) {
             int hint_content_w = s_content && lv_obj_is_valid(s_content) ? (int)lv_obj_get_width(s_content) : LV_HOR_RES;
             if (hint_content_w <= 0) hint_content_w = LV_HOR_RES;
             int hint_content_h = LV_VER_RES - GUI_STATUS_BAR_H;
@@ -1760,10 +1775,12 @@ static void lockscreen_input_handler(InputEvent *event) {
     }
     // Bottom row + DOWN opens Favorites - works even without pill
     // (Cardputer landscape shows only the bottom hint).
+#ifndef CONFIG_M5STACK_STICKS3
     if (directional_input && !s_fav_pill_focused && down && s_focus_idx >= NUMPAD_BTNS - NUMPAD_COLS) {
         lockscreen_show_favorites();
         return;
     }
+#endif
 
     if (s_numpad_cont && lv_obj_is_valid(s_numpad_cont)) {
         // Encoder gets linear navigation (CW = next, CCW = prev)
@@ -1791,8 +1808,16 @@ static void lockscreen_input_handler(InputEvent *event) {
             return;
         }
         if (s_fav_pill_focused) return;
+#ifdef CONFIG_M5STACK_STICKS3
+        /* No Left/Right keys: Up and Down walk through every key. */
+        if (up || down) {
+            s_focus_idx = (s_focus_idx + (down ? 1 : NUMPAD_BTNS - 1)) % NUMPAD_BTNS;
+            lockscreen_focus_btn(s_focus_idx);
+        }
+#else
         if (up) lockscreen_move_focus(0, -1);
         if (down) lockscreen_move_focus(0, 1);
+#endif
         if (left) lockscreen_move_focus(-1, 0);
         if (right) lockscreen_move_focus(1, 0);
         if (select) {
@@ -2160,7 +2185,7 @@ void lockscreen_create(void) {
         lv_obj_set_style_pad_ver(s_prompt, 1, 0);
         lv_obj_set_style_text_align(s_prompt, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_width(s_prompt, left_col_w);
-        lv_obj_align(s_prompt, LV_ALIGN_TOP_LEFT, 0, group_y + ghost_sz + 8);
+        lv_obj_align(s_prompt, LV_ALIGN_TOP_LEFT, 0, group_y + ghost_sz + 8 - PIN_TEXT_LIFT);
 
         s_dots = lv_label_create(s_content);
         lv_obj_set_style_text_font(s_dots, &lv_font_montserrat_14, 0);
@@ -2172,7 +2197,7 @@ void lockscreen_create(void) {
         lv_obj_set_style_pad_ver(s_dots, 1, 0);
         lv_obj_set_style_text_align(s_dots, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_width(s_dots, left_col_w);
-        lv_obj_align(s_dots, LV_ALIGN_TOP_LEFT, 0, group_y + ghost_sz + 25);
+        lv_obj_align(s_dots, LV_ALIGN_TOP_LEFT, 0, group_y + ghost_sz + 25 - PIN_TEXT_LIFT - PIN_DOTS_LIFT);
     } else {
         int min_numpad_y = 94;
         int bottom_margin = 10;

@@ -114,7 +114,8 @@ void st7789_init(void)
 
     bool use_clean_st7789_init = false;
     bool nm_cyd_c5_panel = false;
-#if defined(CONFIG_USE_TDECK) || defined(CONFIG_ARDUINO_NESSO_N1)
+#if defined(CONFIG_USE_TDECK) || defined(CONFIG_ARDUINO_NESSO_N1) || \
+    defined(CONFIG_M5STACK_STICKS3)
     use_clean_st7789_init = true;
 #elif defined(CONFIG_CROWPANEL_ADVANCE_SMALL_SPI_LCD)
     /* Elecrow's factory driver uses the normal ST7789 command set, inverted
@@ -194,7 +195,7 @@ void st7789_flush(lv_disp_drv_t * drv, const lv_area_t * area, lv_color_t * colo
     uint16_t offsety1 = area->y1;
     uint16_t offsety2 = area->y2;
 
-#if defined(CONFIG_ARDUINO_NESSO_N1)
+#if defined(CONFIG_ARDUINO_NESSO_N1) || defined(CONFIG_M5STACK_STICKS3)
     /* 135x240 panel inside the 240x320 controller memory, landscape. */
     offsetx1 += 40;
     offsetx2 += 40;

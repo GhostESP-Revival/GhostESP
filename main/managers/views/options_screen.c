@@ -8077,7 +8077,7 @@ void handle_hardware_button_press_options(InputEvent *event) {
                 select_option_item(selected_item_index - 1);
             }
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
     } else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
         ESP_LOGI(TAG, "IO6 exit button pressed, navigating back");
         back_event_cb(NULL);

@@ -11,6 +11,7 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 - Added support for the 0.42" 72x40 OLED on the ESP32-C3 Super Mini: configurable status display size and column offset, word-wrapped status text, and the ghost as default idle animation on small panels (`configs/sdkconfig.esp32c3_supermini_oled`) - @chinderdelis
 - Added Arduino Nesso N1 board support - @chinderdelis
 - Added Freenove FNK0104B board support - @chinderdelis (#454)
+- Added M5Stack StickS3 board support - @chinderdelis
 - Added Hosyond E32R35T 3.5-inch ST7796U/XPT2046 board support - @Entropypiewholes (#415)
 - Added Banshee Lite support - @Billi-Green (#408)
 - Added IP5306 charger configuration and status support, and configured the Banshee Lite C5 to use its MAX17048 fuel gauge - @Billi-Green (#408)
@@ -58,6 +59,7 @@ Untagged entries are by ([@jaylikesbunda](https://github.com/jaylikesbunda)). A 
 ### Fixed
 
 - Fixed the WebUI log staying empty on boards without a screen and while the on-device Terminal screen is closed - @chinderdelis
+- Fixed a stack overflow when receiving infrared with `ir rx` - @chinderdelis
 - Fixed switching back to `LONG_FAST` in the Meshtastic app after Mesh Discovery
 - Fixed Environmental Sweep crashing during the 802.15.4 phase when no PCAP capture was open
 - Fixed BLE scans failing to start after a cancelled or restarted scan; the scanner now retries and reports the NimBLE error code

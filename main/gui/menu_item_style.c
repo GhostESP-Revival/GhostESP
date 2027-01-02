@@ -1,3 +1,4 @@
+#include "sdkconfig.h"
 #include "gui/menu_item_style.h"
 #include "gui/ui_capabilities.h"
 
@@ -77,7 +78,14 @@ void gui_menu_launcher_tile_apply_selected(lv_obj_t *obj, bool background_enable
 
     // Selection is a neutral focus plate; color remains on the icon and page dot.
     lv_obj_set_style_bg_opa(obj, background_enabled ? LV_OPA_30 : LV_OPA_10, LV_PART_MAIN);
+#ifdef CONFIG_M5STACK_STICKS3
+    /* The faint plate is invisible on the small panel: outline the tile. */
+    lv_obj_set_style_border_width(obj, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(obj, accent, LV_PART_MAIN);
+    lv_obj_set_style_border_opa(obj, LV_OPA_COVER, LV_PART_MAIN);
+#else
     lv_obj_set_style_border_width(obj, 0, LV_PART_MAIN);
+#endif
     lv_obj_set_style_shadow_width(obj, 0, LV_PART_MAIN);
     lv_obj_set_style_shadow_opa(obj, LV_OPA_TRANSP, LV_PART_MAIN);
 }

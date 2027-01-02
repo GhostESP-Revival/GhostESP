@@ -1254,7 +1254,7 @@ void badusb_view_input_cb(InputEvent *event) {
         return;
     }
 
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
     if (event->type == INPUT_TYPE_EXIT_BUTTON) {
         display_manager_go_back();
     }

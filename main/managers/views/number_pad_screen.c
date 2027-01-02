@@ -436,6 +436,11 @@ static void handle_hardware_button_press_number_pad(InputEvent *event) {
 
         if (button == 0) { cursor_pos = (cursor_pos > 0) ? cursor_pos - 1 : NP_BTN_COUNT - 1; }
         else if (button == 3) { cursor_pos = (cursor_pos < NP_BTN_COUNT - 1) ? cursor_pos + 1 : 0; }
+#ifdef CONFIG_M5STACK_STICKS3
+        /* No Left/Right keys: Up and Down walk through every digit. */
+        else if (button == 2) { cursor_pos = (cursor_pos > 0) ? cursor_pos - 1 : NP_BTN_COUNT - 1; }
+        else if (button == 4) { cursor_pos = (cursor_pos + 1) % NP_BTN_COUNT; }
+#endif
         else if (button == 2) {
             int col = cursor_pos % NP_COLS;
             int row = cursor_pos / NP_COLS;
@@ -470,7 +475,7 @@ static void handle_hardware_button_press_number_pad(InputEvent *event) {
         }
         if (prev_cursor != cursor_pos) refresh_focus();
     }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
     else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
         ESP_LOGI(TAG, "Exit button pressed, returning to previous view");
         display_manager_go_back();

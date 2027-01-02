@@ -2063,7 +2063,7 @@ void nfc_view_input_cb(InputEvent *event) {
             }
             update_nfc_popup_selection();
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
         else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
             // Hardware back button closes the NFC scan popup
             nfc_scan_cancel_cb(NULL);
@@ -2072,6 +2072,10 @@ void nfc_view_input_cb(InputEvent *event) {
 #endif
         else if (event->type == INPUT_TYPE_JOYSTICK) {
             int ji = event->data.joystick_index;
+#ifdef CONFIG_M5STACK_STICKS3
+            if (ji == 2) ji = 0;
+            else if (ji == 4) ji = 3;
+#endif
             int total = 1 + (nfc_more_visible ? 1 : 0) + (nfc_save_visible ? 1 : 0);
             if (ji == 0) { // left
                 if (total > 1) nfc_popup_selected = (nfc_popup_selected + total - 1) % total;
@@ -2189,7 +2193,7 @@ void nfc_view_input_cb(InputEvent *event) {
             }
             update_saved_popup_selection();
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
         else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
             // Hardware back button closes the saved details popup
             saved_close_cb(NULL);
@@ -2198,6 +2202,10 @@ void nfc_view_input_cb(InputEvent *event) {
 #endif
         else if (event->type == INPUT_TYPE_JOYSTICK) {
             int ji = event->data.joystick_index;
+#ifdef CONFIG_M5STACK_STICKS3
+            if (ji == 2) ji = 0;
+            else if (ji == 4) ji = 3;
+#endif
             if (ji == 0) { // left
                 saved_popup_selected = (saved_popup_selected + 3 - 1) % 3;
                 update_saved_popup_selection();
@@ -2275,7 +2283,7 @@ void nfc_view_input_cb(InputEvent *event) {
                 return;
             }
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
         else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
             nfc_credits_close_cb(NULL);
             return;
@@ -2311,7 +2319,7 @@ void nfc_view_input_cb(InputEvent *event) {
             }
             update_keys_popup_selection();
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
         else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
             // Hardware back button closes the keys popup
             keys_close_cb(NULL);
@@ -2320,6 +2328,10 @@ void nfc_view_input_cb(InputEvent *event) {
 #endif
         else if (event->type == INPUT_TYPE_JOYSTICK) {
             int ji = event->data.joystick_index;
+#ifdef CONFIG_M5STACK_STICKS3
+            if (ji == 2) ji = 0;
+            else if (ji == 4) ji = 3;
+#endif
             // left/right switch focus Up <-> Close <-> Down, press activates
             if (ji == 0) { // left
                 keys_popup_selected = (keys_popup_selected + 3 - 1) % 3;
@@ -2384,7 +2396,7 @@ void nfc_view_input_cb(InputEvent *event) {
             }
             update_cu_popup_selection();
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
         else if (event->type == INPUT_TYPE_EXIT_BUTTON) { cu_close_cb(NULL); return; }
 #endif
         else if (event->type == INPUT_TYPE_JOYSTICK) {
@@ -2470,7 +2482,7 @@ void nfc_view_input_cb(InputEvent *event) {
             }
             update_nfc_write_popup_selection();
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
         else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
             // Hardware back button closes the NFC write popup
             nfc_write_cancel_cb(NULL);
@@ -2517,7 +2529,7 @@ void nfc_view_input_cb(InputEvent *event) {
             int kv = event->data.key_value;
             if (kv == 13 || kv == 10 || kv == 27 || kv == 'c' || kv == 'C' || kv == 29 || kv == '`') { nfc_emu_cancel_cb(NULL); return; }
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
         else if (event->type == INPUT_TYPE_EXIT_BUTTON) { nfc_emu_cancel_cb(NULL); return; }
 #endif
         return;
@@ -2668,7 +2680,7 @@ void nfc_view_input_cb(InputEvent *event) {
         } else if (kv == 29 || kv == '`') {
             back_event_cb(NULL);
         }
-#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R)
+#if defined(CONFIG_USE_ENCODER) || defined(CONFIG_IS_ATOMS3R) || defined(CONFIG_M5STACK_STICKS3)
     } else if (event->type == INPUT_TYPE_EXIT_BUTTON) {
         back_event_cb(NULL);
 #endif
