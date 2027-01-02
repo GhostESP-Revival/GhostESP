@@ -69,6 +69,7 @@ jobs:
           - { name: "CrowPanel Advance 3.5-inch", idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.crowpanel_advance35",            zip_name: "CrowPanel_Advance_35.zip", ota: true, board_key: "crowpanel_advance35" }
           - { name: "CrowPanel Advance 2.8-inch", idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.crowpanel_advance28",            zip_name: "CrowPanel_Advance_28.zip", ota: true, board_key: "crowpanel_advance28" }
           - { name: "Freenove FNK0104B",     idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.freenove_fnk0104b",              zip_name: "Freenove_FNK0104B.zip" }
+          - { name: "Arduino Nesso N1",      idf_target: "esp32c6", sdkconfig_file: "configs/sdkconfig.nesso_n1",                     zip_name: "Arduino_Nesso_N1.zip" }
           - { name: "M5Stack StickS3",       idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.m5sticks3",                       zip_name: "M5Stack_StickS3.zip" }
           - { name: "CrowPanel Advance 2.4-inch", idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.crowpanel_advance24",            zip_name: "CrowPanel_Advance_24.zip", ota: true, board_key: "crowpanel_advance24" }
           - { name: "Sunton_LCD",              idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.sunton7inch",                     zip_name: "Sunton_LCD.zip", ota: true, board_key: "sunton7inch" }
@@ -78,6 +79,7 @@ jobs:
           - { name: "TEmbedC1101",             idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.TEmbedC1101",                     zip_name: "LilyGo-TEmbedC1101.zip", ota: true, board_key: "LilyGo TEmbedC1101" }
           - { name: "Elecrow CrowPanel 1.28-inch Rotary", idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.crowpanel_1p28_rotary", zip_name: "CrowPanel_1.28inch_Rotary.zip" }
           - { name: "GhostLink P1 Core",     idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.ghostlink_p1_core",           zip_name: "GhostLink_P1_Core.zip" }
+          - { name: "ESP32-C3 SuperMini OLED", idf_target: "esp32c3", sdkconfig_file: "configs/sdkconfig.esp32c3_supermini_oled",       zip_name: "ESP32C3_SuperMini_OLED.zip" }
           - { name: "GhostLink P1 Peer",     idf_target: "esp32c3", sdkconfig_file: "configs/sdkconfig.ghostlink_p1_peer",           zip_name: "GhostLink_P1_Peer.zip" }
           - { name: "TDongleS3",               idf_target: "esp32s3", sdkconfig_file: "configs/sdkconfig.TDongleS3",                       zip_name: "LilyGo-TDongleS3.zip", ota: true, board_key: "LilyGo T-Dongle-S3" }
           - { name: "TDongleC5",               idf_target: "esp32c5", sdkconfig_file: "configs/sdkconfig.TDongleC5",                       zip_name: "LilyGo-TDongleC5.zip", ota: true, board_key: "LilyGo T-Dongle-C5" }

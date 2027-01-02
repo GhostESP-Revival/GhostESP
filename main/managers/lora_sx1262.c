@@ -9,6 +9,7 @@
 
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "soc/soc_caps.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -17,6 +18,9 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "rom/ets_sys.h"
+#ifdef CONFIG_ARDUINO_NESSO_N1
+#include "lvgl_tft/nesso_n1.h"
+#endif
 #include <string.h>
 
 static const char *TAG = "SX1262";
@@ -66,6 +70,7 @@ static const char *TAG = "SX1262";
 #define PKT_TYPE_LORA 0x01
 #define STANDBY_RC    0x00
 #define REGULATOR_DCDC 0x01
+#define REGULATOR_LDO  0x00
 
 static spi_device_handle_t s_dev = NULL;
 static spi_host_device_t s_host = SPI2_HOST;
@@ -531,7 +536,11 @@ int lora_radio_init_profile(const lora_hw_t *hw, const lora_radio_profile_t *pro
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 
+#if SOC_SPI_PERIPH_NUM > 2
     s_host = (hw->spi_host == 3) ? SPI3_HOST : SPI2_HOST;
+#else
+    s_host = SPI2_HOST; /* e.g. ESP32-C6: one general-purpose SPI host */
+#endif
     spi_bus_config_t bus = {
         .mosi_io_num = hw->mosi_pin,
         .miso_io_num = hw->miso_pin,
@@ -565,11 +574,29 @@ int lora_radio_init_profile(const lora_hw_t *hw, const lora_radio_profile_t *pro
         return -1;
     }
 
+    if (hw->rst_pin < 0) {
+        // No reset line: the chip may still be asleep from the last deinit,
+        // holding BUSY high until NSS falls. Clock a GetStatus without the
+        // usual BUSY wait to wake it; the next command waits for BUSY.
+        memset(s_spi_tx, 0, 4);
+        s_spi_tx[0] = OP_GET_STATUS;
+        spi_transaction_t wake = {
+            .length = 4 * 8,
+            .tx_buffer = s_spi_tx,
+            .rx_buffer = s_spi_rx,
+        };
+        RCHECK(spi_device_polling_transmit(s_dev, &wake), "wake");
+    }
+
     // Bring-up per datasheet: standby → regulator → calibrate → DIO2/TCXO.
     uint8_t p1[1];
     p1[0] = STANDBY_RC;
     RCHECK(cmdN(OP_SET_STANDBY, p1, 1), "standby");
+#ifdef CONFIG_ARDUINO_NESSO_N1
+    p1[0] = REGULATOR_LDO;
+#else
     p1[0] = REGULATOR_DCDC;
+#endif
     RCHECK(cmdN(OP_SET_REGULATOR, p1, 1), "regulator");
     {
         uint8_t cal[1] = {0x7F};
@@ -850,12 +877,18 @@ int lora_radio_send(const uint8_t *data, uint8_t len) {
         if (spi_device_polling_transmit(s_dev, &t) == ESP_OK && wait_busy(200)) {
             // 8 seconds in SX126x 15.625us units (24-bit big endian).
             uint8_t to[3] = {0x07, 0xD0, 0x00};
+#ifdef CONFIG_ARDUINO_NESSO_N1
+            if (nesso_n1_lora_lna(false) == ESP_OK)
+#endif
             r = cmdN(OP_SET_TX, to, 3);
         }
     }
     unlock();
     if (r != 0) {
         lock();
+#ifdef CONFIG_ARDUINO_NESSO_N1
+        nesso_n1_lora_lna(true);
+#endif
         clear_irq(IRQ_ALL);
         set_rx_continuous();
         unlock();
@@ -870,6 +903,9 @@ int lora_radio_send(const uint8_t *data, uint8_t len) {
         int q = cmdN_resp(OP_GET_IRQ, NULL, 0, irq, 2);
         uint16_t f = (q == 0) ? (uint16_t)((irq[0] << 8) | irq[1]) : 0;
         if (q == 0 && (f & (IRQ_TX_DONE | IRQ_TIMEOUT))) {
+#ifdef CONFIG_ARDUINO_NESSO_N1
+            nesso_n1_lora_lna(true);
+#endif
             clear_irq(IRQ_ALL);
             set_rx_continuous();
             unlock();
@@ -877,6 +913,9 @@ int lora_radio_send(const uint8_t *data, uint8_t len) {
         }
         unlock();
     }
+#ifdef CONFIG_ARDUINO_NESSO_N1
+    nesso_n1_lora_lna(true);
+#endif
     lock();
     clear_irq(IRQ_ALL);
     set_rx_continuous();

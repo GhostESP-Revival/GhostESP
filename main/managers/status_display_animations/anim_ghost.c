@@ -63,6 +63,13 @@ void status_anim_ghost_step(TickType_t now, int frame, const StatusAnimGfx *gfx)
     int y_offset = tri - 8;
     if (y_offset < -6) y_offset = -6;
     if (y_offset > 6) y_offset = 6;
+    // Short panels: centre the ghost and shrink the bobbing so it stays on screen
+    int margin = gfx->height - GHOST_H;
+    if (margin >= 0 && margin < 12) {
+        base_y = margin / 2;
+        if (y_offset < -base_y) y_offset = -base_y;
+        if (y_offset > base_y) y_offset = base_y;
+    }
     int y = base_y + y_offset;
 
     status_anim_draw_image(gfx, &s_ghost_image, s_ghost_x, y, flip);

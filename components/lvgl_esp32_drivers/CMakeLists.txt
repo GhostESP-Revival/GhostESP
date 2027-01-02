@@ -64,6 +64,10 @@ if(CONFIG_USE_C5_PARLIO_DISPLAY)
     list(APPEND SOURCES "lvgl_tft/banshee_c5_parlio.c")
 endif()
 
+if(CONFIG_ARDUINO_NESSO_N1)
+    list(APPEND SOURCES "lvgl_tft/nesso_n1.c")
+endif()
+
 if(CONFIG_M5STACK_STICKS3)
     list(APPEND SOURCES "lvgl_tft/sticks3.c")
 endif()

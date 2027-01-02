@@ -14,6 +14,9 @@
 #ifdef CONFIG_USE_C5_PARLIO_DISPLAY
 #include "lvgl_tft/banshee_c5_parlio.h"
 #endif
+#ifdef CONFIG_ARDUINO_NESSO_N1
+#include "lvgl_tft/nesso_n1.h"
+#endif
 #ifdef CONFIG_M5STACK_STICKS3
 #include "lvgl_tft/sticks3.h"
 #endif
@@ -2443,7 +2446,11 @@ ESP_LOGI(TAG, "T-Deck trackball ISRs registered");
    * bring it up once before the ST7796 and FT6336 are initialized. */
   ws_c5_exio_init();
 #endif
-#if defined(CONFIG_M5STACK_STICKS3)
+#if defined(CONFIG_ARDUINO_NESSO_N1)
+  nesso_n1_init();
+  /* Keys are on the I/O expander: no GPIO navigation buttons. */
+  for (int i = 0; i < 5; i++) joysticks[i].pin = -1;
+#elif defined(CONFIG_M5STACK_STICKS3)
   /* The LCD supply must be on before the panel is initialized. */
   sticks3_init();
   /* The two keys are handled by their own block in the input task. */
@@ -4538,6 +4545,10 @@ void display_manager_resume_input_task(void) {
 }
 
 static void display_manager_set_backlight_raw(uint8_t percentage) {
+#ifdef CONFIG_ARDUINO_NESSO_N1
+    nesso_n1_set_backlight(percentage > 0); /* on/off only, via the expander */
+    return;
+#endif
     // Clamp to user setting
     uint8_t max_brightness = settings_get_max_screen_brightness(&G_Settings);
 
@@ -5827,6 +5838,34 @@ void hardware_input_task(void *pvParameters) {
 #endif
 #endif
  #endif
+
+#ifdef CONFIG_ARDUINO_NESSO_N1
+    /* KEY1 is Select; KEY2 is the hardware power key, not handled here. */
+    {
+      static bool key_down;
+      bool down = nesso_n1_key_pressed(0);
+      if (down != key_down) {
+        key_down = down;
+        bool wake_only = false;
+        if (down) {
+          last_touch_time = xTaskGetTickCount();
+          if (is_backlight_dimmed || is_backlight_off) {
+            set_backlight_brightness(100);
+            is_backlight_dimmed = false;
+            is_backlight_off = false;
+            wake_only = true;
+          }
+        }
+        if (!wake_only) {
+          InputEvent event = {0};
+          event.type = INPUT_TYPE_JOYSTICK;
+          event.data.joystick_index = 1;
+          event.data.joystick_pressed = down;
+          xQueueSend(input_queue, &event, pdMS_TO_TICKS(10));
+        }
+      }
+    }
+#endif
 
     bool enable_touch_polling = false;
 #ifdef CONFIG_JC3248W535EN_LCD

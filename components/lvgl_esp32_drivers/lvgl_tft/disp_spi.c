@@ -188,7 +188,7 @@ esp_err_t disp_spi_add_device_with_speed(spi_host_device_t host, int clock_speed
 
 static int disp_spi_get_mode(void)
 {
-#ifdef CONFIG_M5STACK_STICKS3
+#if defined(CONFIG_ARDUINO_NESSO_N1) || defined(CONFIG_M5STACK_STICKS3)
     return 0; /* this panel has a chip select and needs SPI mode 0 */
 #endif
 #if defined(CONFIG_LV_TFT_DISPLAY_CONTROLLER_ST7789) && defined(CONFIG_BUILD_CONFIG_TEMPLATE)

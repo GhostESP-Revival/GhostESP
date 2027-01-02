@@ -59,7 +59,11 @@ static bool s_i2c_bus_owned;
 static uint8_t *s_buffer;
 static uint8_t s_dirty_pages; // pages pending flush (bit = page)
 static uint8_t s_drawn_pages; // pages drawn in the last render pass
-#define STATUS_BUFFER_SIZE (128 * 8)
+#define STATUS_WIDTH CONFIG_STATUS_DISPLAY_WIDTH
+#define STATUS_HEIGHT CONFIG_STATUS_DISPLAY_HEIGHT
+#define STATUS_COL_OFFSET CONFIG_STATUS_DISPLAY_COL_OFFSET
+#define STATUS_PAGES (STATUS_HEIGHT / 8)
+#define STATUS_BUFFER_SIZE (STATUS_WIDTH * STATUS_PAGES)
 #define STATUS_ANIM_TASK_STACK_BYTES 4096
 static char s_line1[24];
 static char s_line2[24];
@@ -301,12 +305,14 @@ static void status_display_flush(void) {
     s_next_flush_allowed_tick = now + STATUS_DISPLAY_MIN_FLUSH_INTERVAL_TICKS;
 #endif
     uint8_t dirty = s_dirty_pages;
-    for (uint8_t page = 0; page < 8; ++page) {
+    for (uint8_t page = 0; page < STATUS_PAGES; ++page) {
         if (!(dirty & (uint8_t)(1u << page))) continue;
-        uint8_t setup[] = { (uint8_t)(0xB0 | page), 0x00, 0x10 };
+        uint8_t setup[] = { (uint8_t)(0xB0 | page),
+                            (uint8_t)(0x00 | (STATUS_COL_OFFSET & 0x0F)),
+                            (uint8_t)(0x10 | (STATUS_COL_OFFSET >> 4)) };
         if (status_display_send(STATUS_CMD, setup, sizeof(setup)) != ESP_OK) return;
-        const uint8_t *chunk = &s_buffer[page * 128];
-        if (status_display_send(STATUS_DATA, chunk, 128) != ESP_OK) return;
+        const uint8_t *chunk = &s_buffer[page * STATUS_WIDTH];
+        if (status_display_send(STATUS_DATA, chunk, STATUS_WIDTH) != ESP_OK) return;
         s_dirty_pages &= (uint8_t)~(1u << page);
 #if defined(CONFIG_USE_IO_EXPANDER)
         // brief pause lets other IO expander clients grab the bus between bursts;
@@ -321,8 +327,8 @@ static void status_display_clear_buffer(void) {
 }
 
 static void status_display_plot_pixel(int x, int y, bool on) {
-    if (!s_buffer || x < 0 || x >= 128 || y < 0 || y >= 64) return;
-    int index = x + (y / 8) * 128;
+    if (!s_buffer || x < 0 || x >= STATUS_WIDTH || y < 0 || y >= STATUS_HEIGHT) return;
+    int index = x + (y / 8) * STATUS_WIDTH;
     uint8_t bit = 1u << (y & 7);
     if (on) s_buffer[index] |= bit; else s_buffer[index] &= (uint8_t)~bit;
     uint8_t page_bit = (uint8_t)(1u << (y / 8));
@@ -367,7 +373,7 @@ static void status_display_draw_char_rot90_right(int x, int y, char c)
 
 static void status_display_draw_text(int x, int y, const char *text) {
     int cursor = x;
-    while (*text && cursor < 128 - 6) {
+    while (*text && cursor <= STATUS_WIDTH - 5) {
         status_display_draw_char(cursor, y, *text);
         cursor += 6;
         ++text;
@@ -610,11 +616,61 @@ static void status_display_render_lora_hud_locked(const lora_status_t *st,
 }
 #endif
 
+#if CONFIG_STATUS_DISPLAY_WIDTH < 128
+#define STATUS_COLS (STATUS_WIDTH / 6)
+
+/* Copy the next row of text into out, breaking on a space when possible. */
+static const char *status_display_wrap(const char *src, char out[STATUS_COLS + 1]) {
+    size_t len = strlen(src);
+    size_t take = len;
+    if (len > STATUS_COLS) {
+        take = STATUS_COLS;
+        while (take > 0 && src[take] != ' ') take--;
+        if (take == 0) take = STATUS_COLS;
+    }
+    memcpy(out, src, take);
+    out[take] = '\0';
+    src += take;
+    while (*src == ' ') src++;
+    return src;
+}
+
+/* Each logical line gets up to two centred rows. */
+static void status_display_draw_wrapped(const char *line_one, const char *line_two) {
+    char rows[4][STATUS_COLS + 1];
+    int group[4];
+    int count = 0;
+    const char *lines[2] = { line_one, line_two };
+    for (int i = 0; i < 2; i++) {
+        const char *next = lines[i];
+        for (int r = 0; r < 2 && *next; r++) {
+            next = status_display_wrap(next, rows[count]);
+            group[count++] = i;
+        }
+    }
+    if (count == 0) return;
+    int line_height = 7 * SCALE_Y;
+    int total_h = count * (line_height + 1) - 1;
+    if (group[0] != group[count - 1]) total_h += 2;
+    int y = (STATUS_HEIGHT - total_h) / 2;
+    if (y < 0) y = 0;
+    for (int i = 0; i < count; i++) {
+        if (i > 0 && group[i] != group[i - 1]) y += 2;
+        int x = (STATUS_WIDTH - (int)strlen(rows[i]) * 6) / 2;
+        status_display_draw_text(x < 0 ? 0 : x, y, rows[i]);
+        y += line_height + 1;
+    }
+}
+#endif
+
 static void status_display_render_locked(const char *line_one, const char *line_two) {
     // pages from the previous pass still hold content: re-flush them to erase
     s_dirty_pages |= s_drawn_pages;
     s_drawn_pages = 0;
     status_display_clear_buffer();
+#if CONFIG_STATUS_DISPLAY_WIDTH < 128
+    status_display_draw_wrapped(line_one, line_two);
+#else
     int len1 = (int)strlen(line_one);
     int len2 = (int)strlen(line_two);
     int w1 = len1 * 6;
@@ -632,6 +688,7 @@ static void status_display_render_locked(const char *line_one, const char *line_
     if (y_base < 0) y_base = 0;
     status_display_draw_text(x1, y_base, line_one);
     status_display_draw_text(x2, y_base + line_height + gap, line_two);
+#endif
     status_display_flush();
 }
 
@@ -879,8 +936,8 @@ static void status_display_anim_task(void *arg) {
                 .plot_pixel = anim_plot_pixel,
                 .draw_text = anim_draw_text,
                 .draw_char_rot90_right = anim_draw_char_rot90_right,
-                .width = 128,
-                .height = 64,
+                .width = STATUS_WIDTH,
+                .height = STATUS_HEIGHT,
                 .scale_y = SCALE_Y,
                 .font_char_width = 5,
                 .font_char_height = 7,
@@ -1018,7 +1075,7 @@ void status_display_init(void) {
     uint8_t init_cmds[] = {
         // addressing mode: PAGE addressing (matches per-page flush)
         0x20, 0x02, 0xB0, STATUS_COM_SCAN_CMD, 0x00, 0x10, 0x40,
-        0x81, 0x8F, STATUS_SEGMENT_REMAP_CMD, 0xA6, 0xA8, 0x3F, 0xA4, 0xD3,
+        0x81, 0x8F, STATUS_SEGMENT_REMAP_CMD, 0xA6, 0xA8, STATUS_HEIGHT - 1, 0xA4, 0xD3,
         0x00, 0xD5, 0x80, 0xD9, 0xF1, 0xDA, 0x12, 0xDB,
         0x40, 0x8D, 0x14, 0xAF
     };
@@ -1030,6 +1087,15 @@ void status_display_init(void) {
             return;
         }
     }
+
+#if CONFIG_STATUS_DISPLAY_WIDTH == 72
+    // 0.42" 72x40 modules need the internal current reference selected
+    if (status_display_write_command(0xAD) != ESP_OK ||
+        status_display_write_command(0x30) != ESP_OK) {
+        ESP_LOGE(TAG, "internal current reference setup failed");
+        return;
+    }
+#endif
 
     // clear any garbage before first text
     status_display_clear_buffer();
